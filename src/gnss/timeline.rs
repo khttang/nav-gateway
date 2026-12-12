@@ -48,6 +48,7 @@ impl Timeline {
         let mut corrected = false;
         let mut restarted = false;
 
+        // Spec p. 5, "Sequence Numbers and Restarts" and "Timestamp Correction".
         if let Some(last) = self.last {
             let step = fix.seq.wrapping_sub(last.seq);
             if (1..=MAX_STEP).contains(&step) {
@@ -155,6 +156,19 @@ mod tests {
     }
 
     #[test]
+    fn lost_fixes_add_up_and_survive_a_restart() {
+        let mut t = timeline();
+        accept(&mut t, 1, 1000);
+        accept(&mut t, 3, 1200); // lost 2
+        accept(&mut t, 4, 1300);
+        accept(&mut t, 8, 1700); // lost 5, 6, and 7
+        assert_eq!(t.lost_fixes(), 4);
+
+        accept(&mut t, 0, 50); // restart
+        assert_eq!(t.lost_fixes(), 4);
+    }
+
+    #[test]
     fn seq_wraps_without_a_restart() {
         let mut t = timeline();
         accept(&mut t, 65535, 1000);
@@ -193,5 +207,23 @@ mod tests {
         accept(&mut t, 1, 900_000);
         assert_eq!(accept(&mut t, 2, 1100), (900_100, true, false));
         assert_eq!(accept(&mut t, 3, 1200), (900_200, true, false));
+
+        assert_eq!(accept(&mut t, 0, 50), (50, false, true)); // restart
+        assert_eq!(accept(&mut t, 1, 150), (150, false, false));
+    }
+
+    /// Known weakness of the spec's rule: going from 40000 back to 0 looks like going
+    /// forward by 25536. The restart is missed, and good timestamps get replaced.
+    #[test]
+    fn restart_from_a_high_seq_is_mistaken_for_lost_fixes() {
+        let mut t = timeline();
+        accept(&mut t, 40000, 4_000_000);
+
+        // The receiver reboots and is back 5 seconds later with a good clock.
+        assert_eq!(accept(&mut t, 0, 4_005_000), (6_553_600, true, false));
+        assert_eq!(accept(&mut t, 1, 4_005_100), (6_553_700, true, false));
+        assert_eq!(accept(&mut t, 2, 4_005_200), (6_553_800, true, false));
+        assert_eq!(t.lost_fixes(), 25535);
+        assert_eq!(t.restarts(), 0);
     }
 }

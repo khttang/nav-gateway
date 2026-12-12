@@ -1,28 +1,19 @@
-//! Recent usable compass samples, in a ring buffer ordered by time.
+//! Recent usable compass samples, ordered by time.
+
+use crate::ring::Ring;
 
 /// Enough for the longest allowed `history_ms` (600,000) with a sample every millisecond.
 pub const MAX_SAMPLES: usize = 600_001;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sample {
     pub t_ms: u64,
     pub heading_cdeg: u16,
 }
 
-impl Sample {
-    /// Filler for unused storage.
-    pub const EMPTY: Self = Self {
-        t_ms: 0,
-        heading_cdeg: 0,
-    };
-}
-
 #[derive(Debug)]
 pub struct History<'a> {
-    storage: &'a mut [Sample],
-    /// Where the oldest sample is in `storage`.
-    start: usize,
-    len: usize,
+    samples: Ring<'a, Sample>,
     history_ms: u64,
 }
 
@@ -30,28 +21,19 @@ impl<'a> History<'a> {
     /// `storage` should hold `history_ms + 1` samples. With less, the oldest are dropped early.
     pub fn new(history_ms: u32, storage: &'a mut [Sample]) -> Self {
         Self {
-            storage,
-            start: 0,
-            len: 0,
+            samples: Ring::new(storage),
             history_ms: history_ms.into(),
         }
     }
 
     /// Adds a sample, which must be later than all others, and drops those now too old.
     pub fn push(&mut self, sample: Sample) {
-        while let Some(oldest) = self.get(0)
-            && (sample.t_ms.saturating_sub(oldest.t_ms) > self.history_ms
-                || self.len == self.storage.len())
+        while let Some(oldest) = self.samples.get(0)
+            && sample.t_ms.saturating_sub(oldest.t_ms) > self.history_ms
         {
-            self.start = self.slot(1);
-            self.len -= 1;
+            self.samples.pop();
         }
-
-        let end = self.slot(self.len);
-        if let Some(slot) = self.storage.get_mut(end) {
-            *slot = sample;
-            self.len += 1;
-        }
+        self.samples.push(sample);
     }
 
     /// The nearest samples at or before `t_ms`, and at or after it.
@@ -59,41 +41,22 @@ impl<'a> History<'a> {
     pub fn around(&self, t_ms: u64) -> (Option<Sample>, Option<Sample>) {
         // Binary search for the first sample at or after t_ms.
         let mut low = 0;
-        let mut high = self.len;
+        let mut high = self.samples.len();
         while low < high {
             let middle = low + (high - low) / 2;
-            if self.get(middle).is_some_and(|s| s.t_ms < t_ms) {
+            if self.samples.get(middle).is_some_and(|s| s.t_ms < t_ms) {
                 low = middle + 1;
             } else {
                 high = middle;
             }
         }
 
-        let after = self.get(low);
+        let after = self.samples.get(low);
         let before = match after {
             Some(sample) if sample.t_ms == t_ms => after,
-            _ => low.checked_sub(1).and_then(|i| self.get(i)),
+            _ => low.checked_sub(1).and_then(|i| self.samples.get(i)),
         };
         (before, after)
-    }
-
-    /// The sample at `index`, counting from the oldest.
-    fn get(&self, index: usize) -> Option<Sample> {
-        if index >= self.len {
-            return None;
-        }
-        self.storage.get(self.slot(index)).copied()
-    }
-
-    /// The place in `storage` that is `index` after the oldest sample. `index` is at most
-    /// `storage.len()`, so one subtraction is enough to wrap around.
-    fn slot(&self, index: usize) -> usize {
-        let slot = self.start + index;
-        if slot >= self.storage.len() {
-            slot - self.storage.len()
-        } else {
-            slot
-        }
     }
 }
 
@@ -110,14 +73,12 @@ mod tests {
     }
 
     fn times(history: &History) -> Vec<u64> {
-        (0..history.len)
-            .map(|i| history.get(i).unwrap().t_ms)
-            .collect()
+        history.samples.iter().map(|s| s.t_ms).collect()
     }
 
     #[test]
     fn around_finds_neighbours_and_exact_matches() {
-        let mut storage = [Sample::EMPTY; 8];
+        let mut storage = [Sample::default(); 8];
         let mut h = History::new(1000, &mut storage);
         assert_eq!(h.around(5), (None, None));
 
@@ -131,7 +92,7 @@ mod tests {
 
     #[test]
     fn age_limit_is_inclusive() {
-        let mut storage = [Sample::EMPTY; 8];
+        let mut storage = [Sample::default(); 8];
         let mut h = History::new(100, &mut storage);
         h.push(sample(1000));
         h.push(sample(1100));
@@ -142,7 +103,7 @@ mod tests {
 
     #[test]
     fn history_plus_one_slots_are_enough() {
-        let mut storage = [Sample::EMPTY; 11];
+        let mut storage = [Sample::default(); 11];
         let mut h = History::new(10, &mut storage);
         for t in 0..100 {
             h.push(sample(t));
@@ -152,7 +113,7 @@ mod tests {
 
     #[test]
     fn short_storage_drops_the_oldest_and_never_panics() {
-        let mut storage = [Sample::EMPTY; 3];
+        let mut storage = [Sample::default(); 3];
         let mut h = History::new(1000, &mut storage);
         for t in 0..10 {
             h.push(sample(t));
@@ -166,7 +127,7 @@ mod tests {
 
     #[test]
     fn agrees_with_a_simple_list() {
-        let mut storage = [Sample::EMPTY; 51];
+        let mut storage = [Sample::default(); 51];
         let mut h = History::new(50, &mut storage);
         let mut list: Vec<Sample> = Vec::new();
         let mut t = 0;

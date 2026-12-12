@@ -8,4 +8,6 @@
 extern crate std;
 
 pub mod compass;
+pub mod fusion;
 pub mod gnss;
+pub mod ring;

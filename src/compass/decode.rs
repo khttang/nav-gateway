@@ -42,6 +42,7 @@ pub fn is_compass(id: u32, address: u8) -> bool {
     pgn(id) == COMPASS_PGN && source == u32::from(address)
 }
 
+/// The PGN of a 29-bit J1939 identifier (spec p. 5; the bit layout starts on p. 4).
 fn pgn(id: u32) -> u32 {
     let page_and_format = (id >> 8) & 0x3_FF00; // EDP, DP, and PF, already in place
     let pf = (id >> 16) & 0xFF;
@@ -112,5 +113,12 @@ mod tests {
         let reading = Reading::decode(&[0x64, 0, 0, 0, 0b11, 0, 0, 0], 0);
         assert!(reading.interference);
         assert_eq!(reading.heading_cdeg, None);
+    }
+
+    #[test]
+    fn uncalibrated_heading_is_still_usable() {
+        let reading = Reading::decode(&[0x64, 0, 0, 0, 0, 0, 0, 0], 0);
+        assert!(!reading.calibrated);
+        assert_eq!(reading.heading_cdeg, Some(100));
     }
 }

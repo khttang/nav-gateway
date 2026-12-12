@@ -76,7 +76,7 @@ mod tests {
 
     #[test]
     fn other_traffic_is_ignored_without_counting() {
-        let mut storage = [Sample::EMPTY; 4];
+        let mut storage = [Sample::default(); 4];
         let mut c = Compass::new(42, History::new(1000, &mut storage));
         assert_eq!(c.receive(0x0CFF_102B, &GOOD, 1000), None);
         assert_eq!(c.receive(0x0CFF_112A, &[], 1000), None);
@@ -85,18 +85,19 @@ mod tests {
 
     #[test]
     fn bad_frames_change_nothing_but_their_counter() {
-        let mut storage = [Sample::EMPTY; 4];
+        let mut storage = [Sample::default(); 4];
         let mut c = Compass::new(42, History::new(1000, &mut storage));
         c.receive(ID, &GOOD, 1000);
         let before = c.stats();
 
         assert_eq!(c.receive(ID, &GOOD[..7], 2000), None); // too short
+        assert_eq!(c.receive(ID, &[0; 9], 2000), None); // too long
         assert_eq!(c.receive(ID, &GOOD, 1000), None); // same time
         assert_eq!(c.receive(ID, &GOOD, 999), None); // earlier
         assert_eq!(
             c.stats(),
             CompassStats {
-                bad_frames: 3,
+                bad_frames: 4,
                 ..before
             }
         );
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn unusable_frames_advance_time_but_are_not_kept() {
-        let mut storage = [Sample::EMPTY; 4];
+        let mut storage = [Sample::default(); 4];
         let mut c = Compass::new(42, History::new(1000, &mut storage));
         c.receive(ID, &GOOD, 1000);
         let reading = c.receive(ID, &UNAVAILABLE, 1050).unwrap();
@@ -126,8 +127,28 @@ mod tests {
     }
 
     #[test]
+    fn counters_add_up_and_the_newest_usable_heading_is_reported() {
+        let mut storage = [Sample::default(); 4];
+        let mut c = Compass::new(42, History::new(1000, &mut storage));
+        c.receive(ID, &GOOD, 1000);
+        c.receive(ID, &[0xC8, 0, 0, 0, 1, 0, 0, 0], 1050); // 2.00 degrees
+        c.receive(ID, &UNAVAILABLE, 1100);
+        c.receive(ID, &UNAVAILABLE, 1150);
+        assert_eq!(
+            c.stats(),
+            CompassStats {
+                last_t_ms: Some(1150),
+                last_heading_cdeg: Some(200),
+                samples: 2,
+                unusable: 2,
+                bad_frames: 0,
+            }
+        );
+    }
+
+    #[test]
     fn full_size_history_fits_the_worst_case() {
-        let mut storage = std::vec![Sample::EMPTY; history::MAX_SAMPLES];
+        let mut storage = std::vec![Sample::default(); history::MAX_SAMPLES];
         let mut c = Compass::new(42, History::new(600_000, &mut storage));
         for t in 0..=600_000 {
             c.receive(ID, &GOOD, t);
@@ -135,6 +156,5 @@ mod tests {
         assert!(c.history().around(0).0.is_some()); // the oldest is still kept
         c.receive(ID, &GOOD, 600_001);
         assert!(c.history().around(0).0.is_none());
-        std::println!("bytes: {}", history::MAX_SAMPLES * size_of::<Sample>());
     }
 }

@@ -20,15 +20,15 @@ pub struct Frame {
 
 impl Frame {
     fn new(msg_id: u8, payload: &[u8]) -> Self {
-        let mut bytes = [0; MAX_PAYLOAD];
-        for (to, from) in bytes.iter_mut().zip(payload) {
-            *to = *from;
-        }
-        Self {
+        let mut frame = Self {
             msg_id,
             len: payload.len(),
-            bytes,
+            bytes: [0; MAX_PAYLOAD],
+        };
+        for (to, from) in frame.bytes.iter_mut().zip(payload) {
+            *to = *from;
         }
+        frame
     }
 
     pub fn payload(&self) -> &[u8] {
@@ -201,7 +201,7 @@ mod tests {
 
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].msg_id, 0x01);
-        assert_eq!(frames[0].payload().len(), 22);
+        assert_eq!(frames[0].payload(), &hex(FIX_1)[5..27]);
         assert_eq!(framer.stats().skipped_bytes, 2);
     }
 
@@ -211,7 +211,7 @@ mod tests {
         let frames = feed(&mut framer, &hex(&format!("{FIX_3_CORRUPTED}{FIX_4}")));
 
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].payload()[0], 4); // seq
+        assert_eq!(frames[0].payload(), &hex(FIX_4)[5..27]);
         assert_eq!(
             framer.stats(),
             FramerStats {
@@ -235,6 +235,8 @@ mod tests {
         let frames = feed(&mut framer, &bytes);
 
         assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].payload(), &hex(FIX_1)[5..27]);
+        assert_eq!(frames[1].payload(), &hex(FIX_4)[5..27]);
         assert_eq!(framer.stats().crc_errors, 1);
         assert_eq!(framer.stats().skipped_bytes, 5 + 4);
     }
@@ -242,7 +244,11 @@ mod tests {
     #[test]
     fn length_limit_is_256() {
         let mut framer = Framer::default();
-        assert_eq!(feed(&mut framer, &frame(7, &[0; 256])).len(), 1);
+        let payload: Vec<u8> = (0..=255).collect();
+        let frames = feed(&mut framer, &frame(7, &payload));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].msg_id, 7);
+        assert_eq!(frames[0].payload(), payload);
         assert_eq!(framer.stats().length_errors, 0);
 
         // 257 is rejected as soon as the header is complete.
@@ -254,7 +260,10 @@ mod tests {
     #[test]
     fn empty_payload_is_a_valid_frame() {
         let mut framer = Framer::default();
-        assert_eq!(feed(&mut framer, &frame(9, &[])).len(), 1);
+        let frames = feed(&mut framer, &frame(9, &[]));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].msg_id, 9);
+        assert!(frames[0].payload().is_empty());
     }
 
     #[test]
@@ -262,17 +271,27 @@ mod tests {
         let mut framer = Framer::default();
         assert!(feed(&mut framer, &[0xA5]).is_empty());
         assert_eq!(framer.stats().skipped_bytes, 0); // may still be a sync
-        assert_eq!(feed(&mut framer, &hex(FIX_1)).len(), 1);
+        let frames = feed(&mut framer, &hex(FIX_1));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].payload(), &hex(FIX_1)[5..27]);
         assert_eq!(framer.stats().skipped_bytes, 1);
     }
 
     #[test]
-    fn pushing_without_draining_never_panics() {
+    fn pushing_without_draining_drops_the_oldest_bytes() {
         let mut framer = Framer::default();
         for _ in 0..1_000 {
             framer.push(0xA5);
         }
         assert_eq!(framer.len, MAX_FRAME);
+        assert_eq!(framer.stats().skipped_bytes as usize, 1_000 - MAX_FRAME);
+
+        // The newest bytes are kept, so a frame that arrives last is still found.
+        for byte in hex(FIX_1) {
+            framer.push(byte);
+        }
+        let frame = framer.next_frame().unwrap();
+        assert_eq!(frame.payload(), &hex(FIX_1)[5..27]);
     }
 
     #[test]
@@ -283,22 +302,30 @@ mod tests {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (state >> 16) as u8
         };
-        let bytes: Vec<u8> = (0..200_000)
-            .map(|_| match next() % 4 {
+        // Real frames are mixed in, since random bytes almost never have a matching CRC.
+        let mut bytes = Vec::new();
+        for _ in 0..200 {
+            bytes.extend((0..1_000).map(|_| match next() % 4 {
                 0 => 0xA5,
                 1 => 0x5A,
                 2 => 0x00,
                 _ => next(),
-            })
-            .collect();
+            }));
+            bytes.extend(hex(FIX_1));
+        }
+        bytes.extend([0; MAX_FRAME]); // completes any false frame still waiting
+        bytes.extend(&hex(FIX_1)[..10]); // ends partway through a frame
 
         let mut framer = Framer::default();
         let frames = feed(&mut framer, &bytes);
 
-        let in_frames: usize = frames
-            .iter()
-            .map(|f| HEADER_LEN + f.payload().len() + CRC_LEN)
-            .sum();
+        assert_eq!(frames.len(), 200);
+        assert_eq!(framer.stats().frames, 200);
+        for frame in &frames {
+            assert_eq!(frame.payload(), &hex(FIX_1)[5..27]);
+        }
+        assert_eq!(framer.len, 10);
+        let in_frames = frames.len() * hex(FIX_1).len();
         let skipped = framer.stats().skipped_bytes as usize;
         assert_eq!(in_frames + skipped + framer.len, bytes.len());
         assert!(framer.stats().crc_errors > 0);

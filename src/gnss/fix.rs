@@ -7,7 +7,7 @@ const MAX_LON: u32 = 1_800_000_000;
 const MAX_FIX_TYPE: u8 = 4;
 const SOG_NOT_AVAILABLE: u16 = 0xFFFF;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Fix {
     pub seq: u16,
     pub time_ms: u64,
@@ -29,6 +29,7 @@ impl Fix {
         let (lat, rest) = rest.split_first_chunk()?;
         let (lon, rest) = rest.split_first_chunk()?;
         let (sog, rest) = rest.split_first_chunk()?;
+        // Exactly 2 bytes must be left, so a payload that is not 22 bytes is rejected.
         let &[fix_type, sats] = rest else {
             return None;
         };
@@ -44,6 +45,7 @@ impl Fix {
             sats,
         };
 
+        // `abs` would overflow on i32::MIN, which a bad payload can contain.
         let in_range = fix.time_ms < 1 << 63
             && fix.lat.unsigned_abs() <= MAX_LAT
             && fix.lon.unsigned_abs() <= MAX_LON
