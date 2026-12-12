@@ -1,10 +1,11 @@
 //! Nav sensor gateway: turns raw GNSS and compass data into a navigation solution.
 //!
-//! This library is `no_std` and never allocates: all storage has a fixed size.
+//! This library is `no_std` and never allocates. Large storage is lent to it by the caller.
 
 #![no_std]
 
 #[cfg(test)]
 extern crate std;
 
+pub mod compass;
 pub mod gnss;
