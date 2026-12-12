@@ -9,11 +9,31 @@ const SYNC: [u8; 2] = [0xA5, 0x5A];
 const HEADER_LEN: usize = 5;
 const CRC_LEN: usize = 2;
 const MAX_PAYLOAD: usize = 256;
+const MAX_FRAME: usize = HEADER_LEN + MAX_PAYLOAD + CRC_LEN;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Frame {
     pub msg_id: u8,
-    pub payload: Vec<u8>,
+    len: usize,
+    bytes: [u8; MAX_PAYLOAD],
+}
+
+impl Frame {
+    fn new(msg_id: u8, payload: &[u8]) -> Self {
+        let mut bytes = [0; MAX_PAYLOAD];
+        for (to, from) in bytes.iter_mut().zip(payload) {
+            *to = *from;
+        }
+        Self {
+            msg_id,
+            len: payload.len(),
+            bytes,
+        }
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,17 +45,35 @@ pub struct FramerStats {
 }
 
 /// Push one byte at a time, and after each byte call `next_frame` until it returns `None`.
-/// Used that way, the buffer never holds more than one maximum-size frame (263 bytes).
-#[derive(Debug, Default)]
+/// Used that way, the buffer never needs to hold more than one maximum-size frame.
+#[derive(Debug)]
 pub struct Framer {
-    /// Bytes not yet known to be part of a valid frame or skipped.
-    buf: Vec<u8>,
+    /// The first `len` bytes are not yet known to be part of a valid frame or skipped.
+    buf: [u8; MAX_FRAME],
+    len: usize,
     stats: FramerStats,
+}
+
+impl Default for Framer {
+    fn default() -> Self {
+        Self {
+            buf: [0; MAX_FRAME],
+            len: 0,
+            stats: FramerStats::default(),
+        }
+    }
 }
 
 impl Framer {
     pub fn push(&mut self, byte: u8) {
-        self.buf.push(byte);
+        // Only full if the caller did not drain `next_frame`. Losing a byte beats crashing.
+        if self.len == MAX_FRAME {
+            self.skip(1);
+        }
+        if let Some(slot) = self.buf.get_mut(self.len) {
+            *slot = byte;
+            self.len += 1;
+        }
     }
 
     /// Returns the next valid frame, or `None` if more bytes are needed.
@@ -47,7 +85,8 @@ impl Framer {
             self.skip_to_sync();
 
             // From here on, buf starts with the sync bytes (or is too short to tell).
-            let &[_, _, msg_id, len_lo, len_hi, ..] = self.buf.as_slice() else {
+            let buf = self.buf.get(..self.len)?;
+            let &[_, _, msg_id, len_lo, len_hi, ..] = buf else {
                 return None;
             };
             let payload_len = usize::from(u16::from_le_bytes([len_lo, len_hi]));
@@ -60,9 +99,9 @@ impl Framer {
             // `get` returns None until enough bytes have arrived.
             let crc_start = HEADER_LEN + payload_len;
             let frame_end = crc_start + CRC_LEN;
-            let covered = self.buf.get(SYNC.len()..crc_start)?;
-            let payload = self.buf.get(HEADER_LEN..crc_start)?;
-            let crc_bytes = self.buf.get(crc_start..frame_end)?;
+            let covered = buf.get(SYNC.len()..crc_start)?;
+            let payload = buf.get(HEADER_LEN..crc_start)?;
+            let crc_bytes = buf.get(crc_start..frame_end)?;
 
             if crc16(covered).to_le_bytes() != crc_bytes {
                 self.stats.crc_errors += 1;
@@ -70,11 +109,8 @@ impl Framer {
                 continue;
             }
 
-            let frame = Frame {
-                msg_id,
-                payload: payload.to_vec(),
-            };
-            self.buf.drain(..frame_end);
+            let frame = Frame::new(msg_id, payload);
+            self.remove(frame_end);
             self.stats.frames += 1;
             return Some(frame);
         }
@@ -87,24 +123,36 @@ impl Framer {
     /// Skips bytes until buf starts with the sync bytes, or with a final `A5` whose
     /// partner may still arrive, or is empty.
     fn skip_to_sync(&mut self) {
-        let start = (0..self.buf.len())
+        let buf = self.buf.get(..self.len).unwrap_or_default();
+        let start = (0..buf.len())
             .find(|&i| {
-                let rest = self.buf.get(i..).unwrap_or_default();
+                let rest = buf.get(i..).unwrap_or_default();
                 rest.starts_with(&SYNC) || rest == [SYNC[0]]
             })
-            .unwrap_or(self.buf.len());
+            .unwrap_or(buf.len());
         self.skip(start);
     }
 
     /// Drops bytes from the front of buf that did not end up in a valid frame.
     fn skip(&mut self, count: usize) {
-        self.stats.skipped_bytes += self.buf.drain(..count).len() as u64;
+        self.stats.skipped_bytes += self.remove(count) as u64;
+    }
+
+    /// Removes up to `count` bytes from the front of buf and returns how many it removed.
+    fn remove(&mut self, count: usize) -> usize {
+        let count = count.min(self.len);
+        if count > 0 {
+            self.buf.copy_within(count..self.len, 0);
+            self.len -= count;
+        }
+        count
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{format, vec::Vec};
 
     // Frames from the spec's base example (29 bytes each).
     const FIX_1: &str = "a55a0116000100ed030000000000008779f411cf2dbac50002040ea444";
@@ -127,12 +175,17 @@ mod tests {
         bytes
     }
 
-    /// Feeds bytes the way the gateway will, checking the buffer bound throughout.
+    /// Feeds bytes the way the gateway will, checking that the buffer is never full.
     fn feed(framer: &mut Framer, bytes: &[u8]) -> Vec<Frame> {
         let mut frames = Vec::new();
         for &byte in bytes {
+            let skipped = framer.stats().skipped_bytes;
             framer.push(byte);
-            assert!(framer.buf.len() <= HEADER_LEN + MAX_PAYLOAD + CRC_LEN);
+            assert_eq!(
+                framer.stats().skipped_bytes,
+                skipped,
+                "push had to drop a byte"
+            );
             while let Some(frame) = framer.next_frame() {
                 frames.push(frame);
             }
@@ -148,7 +201,7 @@ mod tests {
 
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].msg_id, 0x01);
-        assert_eq!(frames[0].payload.len(), 22);
+        assert_eq!(frames[0].payload().len(), 22);
         assert_eq!(framer.stats().skipped_bytes, 2);
     }
 
@@ -158,7 +211,7 @@ mod tests {
         let frames = feed(&mut framer, &hex(&format!("{FIX_3_CORRUPTED}{FIX_4}")));
 
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].payload[0], 4); // seq
+        assert_eq!(frames[0].payload()[0], 4); // seq
         assert_eq!(
             framer.stats(),
             FramerStats {
@@ -214,6 +267,15 @@ mod tests {
     }
 
     #[test]
+    fn pushing_without_draining_never_panics() {
+        let mut framer = Framer::default();
+        for _ in 0..1_000 {
+            framer.push(0xA5);
+        }
+        assert_eq!(framer.len, MAX_FRAME);
+    }
+
+    #[test]
     fn every_byte_is_accounted_for_on_random_input() {
         // A small fixed-seed generator, biased towards sync bytes and short lengths.
         let mut state: u32 = 1;
@@ -235,10 +297,10 @@ mod tests {
 
         let in_frames: usize = frames
             .iter()
-            .map(|f| HEADER_LEN + f.payload.len() + CRC_LEN)
+            .map(|f| HEADER_LEN + f.payload().len() + CRC_LEN)
             .sum();
         let skipped = framer.stats().skipped_bytes as usize;
-        assert_eq!(in_frames + skipped + framer.buf.len(), bytes.len());
+        assert_eq!(in_frames + skipped + framer.len, bytes.len());
         assert!(framer.stats().crc_errors > 0);
         assert!(framer.stats().length_errors > 0);
     }
