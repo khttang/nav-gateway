@@ -1,0 +1,20 @@
+[package]
+name = "nav-gateway"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[profile.release]
+overflow-checks = true
+
+# The gateway must never crash, so anything that can panic on bad input is an
+# error outside tests.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
