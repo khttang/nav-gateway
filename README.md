@@ -31,7 +31,7 @@ cargo cov-html   # coverage line by line
 |---|---|
 | In each file under `src/` | one component at a time |
 | `tests/robustness.rs` | the whole gateway on long random inputs with every fault in the spec |
-| `harness/tests/examples.rs` | the program on the spec's three examples, and all parameter limits |
+| `harness/tests/examples.rs` | the program on the spec's three examples and two receiver restarts of our own, and all parameter limits |
 | `harness/tests/fuzz.rs` | the program on damaged commands |
 
 The examples are plain text in `harness/tests/examples/`, so a new one is easy to add.

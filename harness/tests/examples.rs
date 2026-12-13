@@ -46,6 +46,17 @@ fn uplink_example() {
 }
 
 #[test]
+fn restart_detected_example() {
+    check_script(include_str!("examples/restart_detected.txt"));
+}
+
+/// Known weakness of the spec's rule (p. 5): one `seq` later, the same reboot is missed.
+#[test]
+fn restart_missed_example() {
+    check_script(include_str!("examples/restart_missed.txt"));
+}
+
+#[test]
 fn uplink_limits() {
     for (uplink, accepted) in [
         (r#"{"budget_bytes":23,"rto_ms":400}"#, false),

@@ -1,0 +1,21 @@
+# Not from the spec: our own example of the restart rule (spec p. 5). "->" marks the
+# expected response. Compare with restart_missed.txt.
+
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":null,"last_time_ms":null,"frames":0,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[]}}
+
+# the last fix before the receiver reboots has seq 32768
+{"command":"serial_rx","parameters":{"bytes":"a55a011600008000003200000000008779f411cf2dbac50002040e05c5"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":32768,"time_ms":3276800,"corrected":false}],"nav":[],"events":[]}}
+
+# back 5 seconds later at seq 0: the step is 65536 - 32768 = 32768, so it is a restart
+{"command":"serial_rx","parameters":{"bytes":"a55a011600000088133200000000008779f411cf2dbac50002040ef666"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":0,"time_ms":3281800,"corrected":false}],"nav":[{"seq":32768,"time_ms":3276800,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":null}],"events":[{"id":1,"type":"gnss_restarted","seq":0,"time_ms":3281800}]}}
+
+# the next fix is normal
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000100ec133200000000008779f411cf2dbac50002040e29b6"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":1,"time_ms":3281900,"corrected":false}],"nav":[],"events":[]}}
+
+# one restart, nothing lost
+{"command":"get_state","parameters":{}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":1,"last_time_ms":3281900,"frames":3,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":1},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[0,1]}}
