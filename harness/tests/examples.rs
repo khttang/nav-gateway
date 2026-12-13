@@ -57,6 +57,63 @@ fn base_example() {
     check_script(include_str!("examples/base.txt"));
 }
 
+#[test]
+fn config_example() {
+    check_script(include_str!("examples/config.txt"));
+}
+
+#[test]
+fn config_limits() {
+    let item = |key: i64, value: i64| format!(r#"{{"key":{key},"value":{value}}}"#);
+    let items = |count: i64| {
+        let items: Vec<String> = (0..count).map(|key| item(key, 0)).collect();
+        items.join(",")
+    };
+    let config = |items: String, ack_timeout_ms: i64, max_backoff_ms: i64| {
+        format!(
+            r#"{{"items":[{items}],"ack_timeout_ms":{ack_timeout_ms},"max_backoff_ms":{max_backoff_ms}}}"#
+        )
+    };
+    for (config, accepted) in [
+        (config(items(0), 200, 800), false),
+        (config(items(1), 200, 800), true),
+        (config(items(16), 200, 800), true),
+        (config(items(17), 200, 800), false),
+        (config(item(255, 65535), 200, 800), true),
+        (config(item(256, 0), 200, 800), false),
+        (config(item(0, 65536), 200, 800), false),
+        (config(item(-1, 0), 200, 800), false),
+        (
+            config([item(5, 1), item(6, 1), item(5, 2)].join(","), 200, 800),
+            false,
+        ), // same key
+        (config(items(1), 0, 800), false),
+        (config(items(1), 1, 1), true),
+        (config(items(1), 60_000, 600_000), true),
+        (config(items(1), 60_001, 600_000), false),
+        (config(items(1), 200, 199), false),
+        (config(items(1), 200, 600_001), false),
+        (r#"{"items":[{"key":1,"value":1}]}"#.into(), false),
+        ("null".into(), false),
+        ("[]".into(), false),
+    ] {
+        let mut init: Value = serde_json::from_str(INIT).unwrap();
+        init["parameters"]["config"] = serde_json::from_str(&config).unwrap();
+        check_accepted(&[(&init.to_string(), accepted)]);
+    }
+}
+
+#[test]
+fn set_config_needs_a_configuration() {
+    check_accepted(&[
+        (INIT, true),
+        (
+            r#"{"command":"set_config","parameters":{"key":1,"value":1}}"#,
+            false,
+        ),
+    ]);
+}
+
 /// Checks whether each line is accepted, after the given first line.
 fn check_accepted(cases: &[(&str, bool)]) {
     let input: Vec<&str> = cases.iter().map(|(line, _)| *line).collect();

@@ -3,6 +3,7 @@
 
 use crate::protocol::{self, Command, Outputs, Payload, Response};
 use nav_gateway::gateway::{ClockWentBack, Gateway, Storage};
+use nav_gateway::gnss::config::UnknownKey;
 
 #[derive(Debug)]
 pub struct Session<'a> {
@@ -32,14 +33,19 @@ impl<'a> Session<'a> {
         let mut out = |output| outputs.add(output);
 
         match (command, &mut self.gateway) {
-            (Command::Init(settings), gateway) => {
+            (Command::Init { settings, config }, gateway) => {
                 let storage = self.storage.take().ok_or("already initialized")?;
-                Ok(state(gateway.insert(Gateway::new(settings, storage))))
+                let items = config.as_ref().map(|c| c.items()).unwrap_or_default();
+                let config = config.as_ref().map(|c| c.settings(&items));
+                Ok(state(
+                    gateway.insert(Gateway::new(settings, config, storage)),
+                ))
             }
             (_, None) => Err("not initialized".into()),
             (Command::SerialRx { bytes }, Some(gateway)) => {
                 gateway.serial_rx(&bytes, &mut out);
                 Ok(Payload::SerialRx {
+                    tx: gateway.config().map(|_| outputs.tx_hex()),
                     fixes: outputs.fixes,
                     nav: outputs.nav,
                     events: outputs.events,
@@ -55,11 +61,26 @@ impl<'a> Session<'a> {
             }
             (Command::Tick { now_ms }, Some(gateway)) => match gateway.tick(now_ms, &mut out) {
                 Ok(()) => Ok(Payload::Tick {
+                    tx: gateway.config().map(|_| outputs.tx_hex()),
                     nav: outputs.nav,
                     events: outputs.events,
                 }),
                 Err(ClockWentBack) => Err("now_ms is before the previous tick".into()),
             },
+            (Command::SetConfig { key, value }, Some(gateway)) => {
+                match gateway.set_config(key, value, &mut out) {
+                    Ok(()) => Ok(Payload::SetConfig {
+                        tx: outputs.tx_hex(),
+                        items: gateway
+                            .config()
+                            .into_iter()
+                            .flat_map(|c| c.items())
+                            .map(Into::into)
+                            .collect(),
+                    }),
+                    Err(UnknownKey) => Err(format!("key {key} is not in the configuration")),
+                }
+            }
             (Command::GetState, Some(gateway)) => Ok(state(gateway)),
         }
     }
@@ -70,5 +91,6 @@ fn state(gateway: &Gateway) -> Payload {
         gnss: gateway.gnss_state().into(),
         compass: gateway.compass_state().into(),
         pending: gateway.pending().collect(),
+        config: gateway.config().map(Into::into),
     }
 }

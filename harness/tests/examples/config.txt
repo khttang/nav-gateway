@@ -1,0 +1,51 @@
+# The example from the spec (p. 10-12). "->" marks the expected response.
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000,"config":{"items":[{"key":1,"value":10},{"key":2,"value":3},{"key":3,"value":1}],"ack_timeout_ms":200,"max_backoff_ms":800}}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":null,"last_time_ms":null,"frames":0,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[],"config":{"items":[{"key":1,"value":10,"status":"pending"},{"key":2,"value":3,"status":"pending"},{"key":3,"value":1,"status":"pending"}],"in_flight":null,"ignored_replies":0}}}
+
+# the first tick sends item 1
+{"command":"tick","parameters":{"now_ms":1000}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"tx":"a55a10040001010a005b6e"}}
+
+# the receiver applies item 1; item 2 goes out
+{"command":"serial_rx","parameters":{"bytes":"a55a11020001017f71"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[{"id":1,"type":"config_applied","key":1,"value":10}],"tx":"a55a100400020203004f16"}}
+
+# no answer by the deadline: resend, and wait 400 ms this time
+{"command":"tick","parameters":{"now_ms":1200}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"tx":"a55a100400020203004f16"}}
+
+# still nothing: resend, and wait 800 ms (the cap)
+{"command":"tick","parameters":{"now_ms":1600}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"tx":"a55a100400020203004f16"}}
+
+# the receiver rejects item 2; item 3 goes out
+{"command":"serial_rx","parameters":{"bytes":"a55a120300020207e309"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[{"id":2,"type":"config_rejected","key":2,"value":3,"reason":7}],"tx":"a55a10040003030100a931"}}
+
+# an operator fixes item 2's value; item 3 is still in flight
+{"command":"set_config","parameters":{"key":2,"value":4}}
+-> {"status":"ok","payload":{"tx":"","items":[{"key":1,"value":10,"status":"applied"},{"key":2,"value":4,"status":"pending"},{"key":3,"value":1,"status":"in_flight"}]}}
+
+# item 3 applied; item 2 goes out with its new value
+{"command":"serial_rx","parameters":{"bytes":"a55a11020003035f37"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[{"id":3,"type":"config_applied","key":3,"value":1}],"tx":"a55a1004000402040041a8"}}
+
+# a late ACK for item 2's first transaction is ignored
+{"command":"serial_rx","parameters":{"bytes":"a55a11020002024f14"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[],"tx":""}}
+
+# item 2 applied
+{"command":"serial_rx","parameters":{"bytes":"a55a1102000402e9be"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[{"id":4,"type":"config_applied","key":2,"value":4}],"tx":""}}
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000a00d0070000000000008779f411cf2dbac50002040e4307"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":10,"time_ms":2000,"corrected":false}],"nav":[],"events":[],"tx":""}}
+
+# fix 10 gives up waiting for a heading
+{"command":"tick","parameters":{"now_ms":2300}}
+-> {"status":"ok","payload":{"nav":[{"seq":10,"time_ms":2000,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":null}],"events":[],"tx":""}}
+
+# the receiver restarted and forgot everything
+{"command":"serial_rx","parameters":{"bytes":"a55a011600030060090000000000008779f411cf2dbac50002040e0897"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":3,"time_ms":2400,"corrected":false}],"nav":[],"events":[{"id":5,"type":"gnss_restarted","seq":3,"time_ms":2400},{"id":6,"type":"config_reapplied"}],"tx":"a55a10040005010a00aaa4"}}
+{"command":"get_state","parameters":{}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":3,"last_time_ms":2400,"frames":7,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":1},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[3],"config":{"items":[{"key":1,"value":10,"status":"in_flight"},{"key":2,"value":4,"status":"pending"},{"key":3,"value":1,"status":"pending"}],"in_flight":{"key":1,"txn":5,"retries":0,"deadline_ms":2500},"ignored_replies":1}}}

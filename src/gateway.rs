@@ -6,6 +6,7 @@ use crate::compass::decode::Reading;
 use crate::compass::history::{History, Sample};
 use crate::compass::{Compass, CompassStats};
 use crate::fusion::{Fusion, NavSolution};
+use crate::gnss::config::{self, CfgFrame, Config, ConfigSettings, Reply, UnknownKey};
 use crate::gnss::fix::{self, Fix};
 use crate::gnss::framer::{Frame, Framer, FramerStats};
 use crate::gnss::timeline::{Accepted, Last, Timeline};
@@ -37,6 +38,8 @@ pub enum Output {
     Fix(Accepted),
     Nav(NavSolution),
     Event(Event),
+    /// A frame to write to the GNSS serial port (spec p. 10, `tx`).
+    Tx(CfgFrame),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,10 @@ pub struct Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     GnssRestarted { seq: u16, time_ms: u64 },
+    // Follow-on 1, spec p. 10.
+    ConfigApplied { key: u8, value: u16 },
+    ConfigRejected { key: u8, value: u16, reason: u8 },
+    ConfigReapplied,
 }
 
 /// A tick was earlier than the previous one, which is not allowed (spec p. 7).
@@ -74,6 +81,8 @@ pub struct Gateway<'a> {
     timeline: Timeline,
     compass: Compass<'a>,
     fusion: Fusion<'a>,
+    /// Only if `init` had a `config` object.
+    config: Option<Config>,
     ignored_frames: u64,
     bad_fixes: u64,
     last_event_id: u64,
@@ -81,7 +90,7 @@ pub struct Gateway<'a> {
 }
 
 impl<'a> Gateway<'a> {
-    pub fn new(settings: Settings, storage: Storage<'a>) -> Self {
+    pub fn new(settings: Settings, config: Option<ConfigSettings>, storage: Storage<'a>) -> Self {
         let history = History::new(settings.history_ms, storage.samples);
         Self {
             framer: Framer::default(),
@@ -93,6 +102,7 @@ impl<'a> Gateway<'a> {
                 settings.max_pending,
                 storage.fixes,
             ),
+            config: config.map(Config::new),
             ignored_frames: 0,
             bad_fixes: 0,
             last_event_id: 0,
@@ -133,6 +143,24 @@ impl<'a> Gateway<'a> {
         }
         self.last_tick_ms = Some(now_ms);
         self.resolve(Some(now_ms), out);
+
+        if let Some(frame) = self.config.as_mut().and_then(|c| c.tick(now_ms)) {
+            out(Output::Tx(frame));
+        }
+        self.send_config(out);
+        Ok(())
+    }
+
+    /// Changes the desired value of a configuration item (spec p. 10). Without a
+    /// configuration, every key is unknown.
+    pub fn set_config(
+        &mut self,
+        key: u8,
+        value: u16,
+        out: &mut impl FnMut(Output),
+    ) -> Result<(), UnknownKey> {
+        self.config.as_mut().ok_or(UnknownKey)?.set(key, value)?;
+        self.send_config(out);
         Ok(())
     }
 
@@ -151,6 +179,10 @@ impl<'a> Gateway<'a> {
         self.compass.stats()
     }
 
+    pub fn config(&self) -> Option<&Config> {
+        self.config.as_ref()
+    }
+
     /// The `seq` of each fix waiting for a heading, oldest first.
     pub fn pending(&self) -> impl Iterator<Item = u16> {
         self.fusion.pending()
@@ -162,8 +194,31 @@ impl<'a> Gateway<'a> {
                 Some(fix) => self.accept_fix(fix, out),
                 None => self.bad_fixes += 1,
             },
+            config::ACK | config::NAK if self.config.is_some() => self.handle_reply(frame, out),
             _ => self.ignored_frames += 1,
         }
+    }
+
+    /// Handles an ACK or NAK from the receiver (spec p. 9).
+    fn handle_reply(&mut self, frame: &Frame, out: &mut impl FnMut(Output)) {
+        let Some(config) = &mut self.config else {
+            return;
+        };
+        let reply = if frame.msg_id == config::ACK {
+            config.ack(frame.payload())
+        } else {
+            config.nak(frame.payload())
+        };
+        match reply {
+            Some(Reply::Applied { key, value }) => {
+                self.emit(EventKind::ConfigApplied { key, value }, out);
+            }
+            Some(Reply::Rejected { key, value, reason }) => {
+                self.emit(EventKind::ConfigRejected { key, value, reason }, out);
+            }
+            None => {}
+        }
+        self.send_config(out);
     }
 
     fn accept_fix(&mut self, fix: Fix, out: &mut impl FnMut(Output)) {
@@ -192,6 +247,19 @@ impl<'a> Gateway<'a> {
             time_ms: first.time_ms,
         };
         self.emit(kind, out);
+
+        if let Some(config) = &mut self.config {
+            config.restart();
+            self.emit(EventKind::ConfigReapplied, out);
+            self.send_config(out);
+        }
+    }
+
+    /// Sends the next configuration item, if there is one to send.
+    fn send_config(&mut self, out: &mut impl FnMut(Output)) {
+        if let Some(frame) = self.config.as_mut().and_then(Config::send_next) {
+            out(Output::Tx(frame));
+        }
     }
 
     fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(Output)) {
@@ -220,6 +288,10 @@ mod tests {
 
     /// Runs a test with a gateway that has the spec's example settings, but `max_pending` 2.
     fn with_gateway(test: impl FnOnce(&mut Gateway)) {
+        with_gateway_and_config(false, test);
+    }
+
+    fn with_gateway_and_config(config_on: bool, test: impl FnOnce(&mut Gateway)) {
         let settings = Settings {
             gnss_period_ms: 100,
             max_jitter_ms: 10,
@@ -233,7 +305,16 @@ mod tests {
             samples: &mut [Sample::default(); 1001],
             fixes: &mut [Fix::default(); 3],
         };
-        test(&mut Gateway::new(settings, storage));
+        let config = ConfigSettings {
+            items: &[(1, 10), (2, 3)],
+            ack_timeout_ms: 200,
+            max_backoff_ms: 800,
+        };
+        test(&mut Gateway::new(
+            settings,
+            config_on.then_some(config),
+            storage,
+        ));
     }
 
     fn frame(msg_id: u8, payload: &[u8]) -> Vec<u8> {
@@ -256,7 +337,13 @@ mod tests {
     enum Short {
         Fix(u16),
         Nav(u16, Option<u16>),
-        Restarted { id: u64, seq: u16 },
+        Restarted {
+            id: u64,
+            seq: u16,
+        },
+        Event(u64, EventKind),
+        /// Transaction id and key.
+        Tx(u8, u8),
     }
 
     fn collect(run: impl FnOnce(&mut dyn FnMut(Output))) -> Vec<Short> {
@@ -269,6 +356,8 @@ mod tests {
                     id,
                     kind: EventKind::GnssRestarted { seq, .. },
                 }) => Short::Restarted { id, seq },
+                Output::Event(Event { id, kind }) => Short::Event(id, kind),
+                Output::Tx(frame) => Short::Tx(frame[5], frame[6]),
             })
         });
         outputs
@@ -378,5 +467,52 @@ mod tests {
             assert_eq!((state.bad_fixes, state.ignored_frames), (1, 1));
             assert_eq!((state.lost_fixes, state.restarts), (0, 0));
         });
+    }
+
+    #[test]
+    fn one_read_can_hold_an_ack_and_then_a_restart() {
+        with_gateway_and_config(true, |g| {
+            serial(g, &fix_frame(5, 1000));
+            assert_eq!(tick(g, 1000), [Short::Tx(1, 1)]);
+
+            let bytes = [frame(config::ACK, &[1, 1]), fix_frame(0, 2000)].concat();
+            assert_eq!(
+                serial(g, &bytes),
+                [
+                    Short::Event(1, EventKind::ConfigApplied { key: 1, value: 10 }),
+                    Short::Tx(2, 2),
+                    Short::Nav(5, None),
+                    Short::Restarted { id: 2, seq: 0 },
+                    Short::Event(3, EventKind::ConfigReapplied),
+                    Short::Tx(3, 1), // starts over with the first item
+                    Short::Fix(0),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn answers_are_ignored_frames_without_a_configuration() {
+        for (config_on, ignored_frames) in [(false, 2), (true, 0)] {
+            with_gateway_and_config(config_on, |g| {
+                serial(g, &frame(config::ACK, &[1, 1]));
+                serial(g, &frame(config::NAK, &[1, 1, 7]));
+                assert_eq!(g.gnss_state().ignored_frames, ignored_frames);
+                assert_eq!(g.config().is_some(), config_on);
+            });
+        }
+    }
+
+    #[test]
+    fn set_config_sends_at_once_when_nothing_is_in_flight() {
+        with_gateway_and_config(true, |g| {
+            tick(g, 0);
+            serial(g, &frame(config::ACK, &[1, 1]));
+            serial(g, &frame(config::NAK, &[2, 2, 7]));
+            let sent = collect(|mut out| g.set_config(2, 4, &mut out).unwrap());
+            assert_eq!(sent, [Short::Tx(3, 2)]);
+            assert_eq!(g.set_config(9, 4, &mut |_| {}), Err(UnknownKey));
+        });
+        with_gateway(|g| assert_eq!(g.set_config(1, 4, &mut |_| {}), Err(UnknownKey)));
     }
 }

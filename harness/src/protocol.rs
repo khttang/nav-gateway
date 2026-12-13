@@ -1,13 +1,15 @@
-//! The JSON commands and responses (spec p. 3 for the format, p. 6-7 for each command). Checks every parameter, so that the gateway only
-//! ever sees values in the ranges the spec allows.
+//! The JSON commands and responses (spec p. 3 for the format, p. 6-7 and 10 for each
+//! command). Checks every parameter, so that the gateway only ever sees values in the
+//! ranges the spec allows.
 
 use nav_gateway::compass::CompassStats;
 use nav_gateway::compass::decode::Reading;
 use nav_gateway::fusion::NavSolution;
 use nav_gateway::gateway::{Event, EventKind, GnssState, Output, Settings};
+use nav_gateway::gnss::config::{Config, ConfigSettings, InFlight, Item, MAX_ITEMS, Status};
 use nav_gateway::gnss::timeline::Accepted;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// Times must be below 2^63.
@@ -19,10 +21,25 @@ const MAX_CAN_DATA: usize = 8;
 
 #[derive(Debug)]
 pub enum Command {
-    Init(Settings),
-    SerialRx { bytes: Vec<u8> },
-    CanRx { id: u32, data: Vec<u8>, t_ms: u64 },
-    Tick { now_ms: u64 },
+    Init {
+        settings: Settings,
+        config: Option<ConfigParameters>,
+    },
+    SerialRx {
+        bytes: Vec<u8>,
+    },
+    CanRx {
+        id: u32,
+        data: Vec<u8>,
+        t_ms: u64,
+    },
+    Tick {
+        now_ms: u64,
+    },
+    SetConfig {
+        key: u8,
+        value: u16,
+    },
     GetState,
 }
 
@@ -44,6 +61,70 @@ struct InitParameters {
     max_wait_ms: u64,
     max_pending: u64,
     history_ms: u64,
+    #[serde(default, deserialize_with = "present")]
+    config: Option<ConfigParameters>,
+}
+
+/// Reads an optional object that may be left out, but must not be `null`.
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ConfigParameters {
+    items: Vec<ItemParameters>,
+    ack_timeout_ms: u32,
+    max_backoff_ms: u32,
+}
+
+/// Also the parameters of `set_config`. The types are exactly the allowed ranges.
+#[derive(Debug, Deserialize)]
+struct ItemParameters {
+    key: u8,
+    value: u16,
+}
+
+impl ConfigParameters {
+    /// Checks the limits on spec p. 10.
+    fn check(&self) -> Result<(), String> {
+        if !(1..=MAX_ITEMS).contains(&self.items.len()) {
+            return Err(format!("items must have from 1 to {MAX_ITEMS} entries"));
+        }
+        for (i, item) in self.items.iter().enumerate() {
+            if self
+                .items
+                .iter()
+                .skip(i + 1)
+                .any(|other| other.key == item.key)
+            {
+                return Err(format!("key {} is in items twice", item.key));
+            }
+        }
+        let timeout = u64::from(self.ack_timeout_ms);
+        in_range::<u32>("ack_timeout_ms", timeout, 1, 60_000)?;
+        in_range::<u32>(
+            "max_backoff_ms",
+            self.max_backoff_ms.into(),
+            timeout,
+            600_000,
+        )?;
+        Ok(())
+    }
+
+    pub fn items(&self) -> Vec<(u8, u16)> {
+        self.items
+            .iter()
+            .map(|item| (item.key, item.value))
+            .collect()
+    }
+
+    pub fn settings<'s>(&self, items: &'s [(u8, u16)]) -> ConfigSettings<'s> {
+        ConfigSettings {
+            items,
+            ack_timeout_ms: self.ack_timeout_ms,
+            max_backoff_ms: self.max_backoff_ms,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -71,7 +152,15 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
     } = serde_json::from_slice(line).map_err(|e| format!("invalid command: {e}"))?;
 
     match command.as_str() {
-        "init" => Ok(Command::Init(settings(read(parameters)?)?)),
+        "init" => {
+            let mut p: InitParameters = read(parameters)?;
+            let config = p.config.take();
+            if let Some(config) = &config {
+                config.check()?;
+            }
+            let settings = settings(p)?;
+            Ok(Command::Init { settings, config })
+        }
         "serial_rx" => {
             let p: SerialRxParameters = read(parameters)?;
             let bytes = hex_bytes("bytes", &p.bytes)?;
@@ -91,6 +180,10 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
             let p: TickParameters = read(parameters)?;
             let now_ms = in_range("now_ms", p.now_ms, 0, MAX_TIME_MS)?;
             Ok(Command::Tick { now_ms })
+        }
+        "set_config" => {
+            let ItemParameters { key, value } = read(parameters)?;
+            Ok(Command::SetConfig { key, value })
         }
         "get_state" => Ok(Command::GetState),
         _ => Err("unknown command".into()),
@@ -156,11 +249,15 @@ pub enum Payload {
         gnss: GnssJson,
         compass: CompassJson,
         pending: Vec<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        config: Option<ConfigJson>,
     },
     SerialRx {
         fixes: Vec<FixJson>,
         nav: Vec<NavJson>,
         events: Vec<EventJson>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tx: Option<String>,
     },
     CanRx {
         sample: Option<SampleJson>,
@@ -170,6 +267,12 @@ pub enum Payload {
     Tick {
         nav: Vec<NavJson>,
         events: Vec<EventJson>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tx: Option<String>,
+    },
+    SetConfig {
+        tx: String,
+        items: Vec<ItemJson>,
     },
 }
 
@@ -179,6 +282,7 @@ pub struct Outputs {
     pub fixes: Vec<FixJson>,
     pub nav: Vec<NavJson>,
     pub events: Vec<EventJson>,
+    pub tx: Vec<u8>,
 }
 
 impl Outputs {
@@ -187,7 +291,12 @@ impl Outputs {
             Output::Fix(accepted) => self.fixes.push(accepted.into()),
             Output::Nav(solution) => self.nav.push(solution.into()),
             Output::Event(event) => self.events.push(event.into()),
+            Output::Tx(frame) => self.tx.extend(frame),
         }
+    }
+
+    pub fn tx_hex(&self) -> String {
+        hex::encode(&self.tx)
     }
 }
 
@@ -319,6 +428,9 @@ pub struct EventJson {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum EventKindJson {
     GnssRestarted { seq: u16, time_ms: u64 },
+    ConfigApplied { key: u8, value: u16 },
+    ConfigRejected { key: u8, value: u16, reason: u8 },
+    ConfigReapplied,
 }
 
 impl From<Event> for EventJson {
@@ -327,7 +439,70 @@ impl From<Event> for EventJson {
             EventKind::GnssRestarted { seq, time_ms } => {
                 EventKindJson::GnssRestarted { seq, time_ms }
             }
+            EventKind::ConfigApplied { key, value } => EventKindJson::ConfigApplied { key, value },
+            EventKind::ConfigRejected { key, value, reason } => {
+                EventKindJson::ConfigRejected { key, value, reason }
+            }
+            EventKind::ConfigReapplied => EventKindJson::ConfigReapplied,
         };
         Self { id: event.id, kind }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConfigJson {
+    items: Vec<ItemJson>,
+    in_flight: Option<InFlightJson>,
+    ignored_replies: u64,
+}
+
+impl From<&Config> for ConfigJson {
+    fn from(config: &Config) -> Self {
+        Self {
+            items: config.items().map(Into::into).collect(),
+            in_flight: config.in_flight().map(Into::into),
+            ignored_replies: config.ignored_replies(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ItemJson {
+    key: u8,
+    value: u16,
+    status: &'static str,
+}
+
+impl From<Item> for ItemJson {
+    fn from(item: Item) -> Self {
+        Self {
+            key: item.key,
+            value: item.value,
+            status: match item.status {
+                Status::Pending => "pending",
+                Status::InFlight => "in_flight",
+                Status::Applied => "applied",
+                Status::Rejected => "rejected",
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct InFlightJson {
+    key: u8,
+    txn: u8,
+    retries: u64,
+    deadline_ms: u64,
+}
+
+impl From<InFlight> for InFlightJson {
+    fn from(sent: InFlight) -> Self {
+        Self {
+            key: sent.key,
+            txn: sent.txn,
+            retries: sent.retries,
+            deadline_ms: sent.deadline_ms,
+        }
     }
 }
