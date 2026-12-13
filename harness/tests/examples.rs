@@ -4,33 +4,10 @@
 // A failed test should panic. clippy.toml only covers functions marked #[test].
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
+use common::{INIT, run};
 use serde_json::Value;
-use std::io::Write;
-use std::process::{Command, Stdio};
-
-const INIT: &str = r#"{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000}}"#;
-
-/// Sends the input to the program and returns its responses.
-fn run(input: &[u8]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nav-gateway"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-
-    // Written from another thread, so that neither side can block the other.
-    let mut stdin = child.stdin.take().unwrap();
-    let input = input.to_vec();
-    let writer = std::thread::spawn(move || stdin.write_all(&input).unwrap());
-    let output = child.wait_with_output().unwrap();
-    writer.join().unwrap();
-
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout).unwrap();
-    text.lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
 
 /// Runs a script of `{command}` lines, each followed by a `-> {response}` line.
 fn check_script(script: &str) {
@@ -60,6 +37,63 @@ fn base_example() {
 #[test]
 fn config_example() {
     check_script(include_str!("examples/config.txt"));
+}
+
+/// The spec says other schedules are valid too (p. 14), but ours matches this one exactly.
+#[test]
+fn uplink_example() {
+    check_script(include_str!("examples/uplink.txt"));
+}
+
+#[test]
+fn uplink_limits() {
+    for (uplink, accepted) in [
+        (r#"{"budget_bytes":23,"rto_ms":400}"#, false),
+        (r#"{"budget_bytes":24,"rto_ms":1}"#, true),
+        (r#"{"budget_bytes":1500,"rto_ms":600000}"#, true),
+        (r#"{"budget_bytes":1501,"rto_ms":400}"#, false),
+        (r#"{"budget_bytes":40,"rto_ms":0}"#, false),
+        (r#"{"budget_bytes":40,"rto_ms":600001}"#, false),
+        (r#"{"budget_bytes":40}"#, false),
+        ("null", false),
+    ] {
+        let mut init: Value = serde_json::from_str(INIT).unwrap();
+        init["parameters"]["uplink"] = serde_json::from_str(uplink).unwrap();
+        check_accepted(&[(&init.to_string(), accepted)]);
+    }
+    check_accepted(&[
+        (INIT, true),
+        (r#"{"command":"uplink_ack","parameters":{"ack":0}}"#, false), // no uplink
+    ]);
+}
+
+#[test]
+fn config_and_uplink_work_together() {
+    let mut init: Value = serde_json::from_str(INIT).unwrap();
+    init["parameters"]["config"] = serde_json::json!({
+        "items": [{"key": 1, "value": 10}], "ack_timeout_ms": 200, "max_backoff_ms": 800
+    });
+    init["parameters"]["uplink"] = serde_json::json!({"budget_bytes": 40, "rto_ms": 400});
+    let commands = [
+        init.to_string(),
+        r#"{"command":"tick","parameters":{"now_ms":1000}}"#.into(),
+        r#"{"command":"serial_rx","parameters":{"bytes":"a55a11020001017f71"}}"#.into(),
+        r#"{"command":"tick","parameters":{"now_ms":1100}}"#.into(),
+        r#"{"command":"uplink_ack","parameters":{"ack":1}}"#.into(),
+    ];
+    let responses = run(commands.join("\n").as_bytes());
+    assert_eq!(responses[1]["payload"]["tx"], "a55a10040001010a005b6e");
+    assert_eq!(responses[1]["payload"]["uplink"], Value::Null);
+    assert_eq!(
+        responses[2]["payload"]["events"][0]["type"],
+        "config_applied"
+    );
+    assert_eq!(responses[3]["payload"]["tx"], "");
+    assert_eq!(
+        responses[3]["payload"]["uplink"]["events"],
+        serde_json::json!([1])
+    );
+    assert_eq!(responses[4]["payload"]["acked"], 1);
 }
 
 #[test]

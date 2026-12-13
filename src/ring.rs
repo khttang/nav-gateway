@@ -63,6 +63,16 @@ impl<'a, T: Copy> Ring<'a, T> {
         (0..self.len).filter_map(|i| self.get(i))
     }
 
+    /// All items, oldest first, for changing them in place.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        // The items run from `start` to the end of the storage, then on from the front.
+        let (front, back) = self
+            .storage
+            .split_at_mut_checked(self.start)
+            .unwrap_or_default();
+        back.iter_mut().chain(front).take(self.len)
+    }
+
     /// The place in `storage` that is `index` after the oldest item. `index` is at most
     /// the capacity, so one subtraction is enough to wrap around.
     fn slot(&self, index: usize) -> usize {
@@ -115,6 +125,7 @@ mod tests {
                 }
             }
             assert!(ring.iter().eq(deque.iter().copied()));
+            assert!(ring.iter_mut().eq(deque.iter_mut()));
         }
     }
 }

@@ -1,0 +1,55 @@
+# The example from the spec (p. 14-15). "->" marks the expected response.
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000,"uplink":{"budget_bytes":40,"rto_ms":400}}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":null,"last_time_ms":null,"frames":0,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[],"uplink":{"acked":0,"unacked":0,"last_nav_sent":null}}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"e803ff7ffdffffff","t_ms":1000}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1000,"heading_cdeg":1000,"rate_cdps":null,"calibrated":true,"interference":false},"nav":[],"events":[]}}
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000500ed030000000000008779f411cf2dbac50002040ee5e3"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":5,"time_ms":1005,"corrected":false}],"nav":[],"events":[]}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"f203ff7ffdffffff","t_ms":1050}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1050,"heading_cdeg":1010,"rate_cdps":null,"calibrated":true,"interference":false},"nav":[{"seq":5,"time_ms":1005,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":1001}],"events":[]}}
+
+# only a navigation solution to send
+{"command":"tick","parameters":{"now_ms":1100}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":{"events":[],"nav":{"seq":5,"time_ms":1005},"bytes":24}}}
+
+# the receiver restarts
+{"command":"serial_rx","parameters":{"bytes":"a55a011600000051040000000000008779f411cf2dbac50002040e18af"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":0,"time_ms":1105,"corrected":false}],"nav":[],"events":[{"id":1,"type":"gnss_restarted","seq":0,"time_ms":1105}]}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"fc03ff7ffdffffff","t_ms":1110}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1110,"heading_cdeg":1020,"rate_cdps":null,"calibrated":true,"interference":false},"nav":[{"seq":0,"time_ms":1105,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":1019}],"events":[]}}
+
+# event 1 and the newest solution; the link loses this packet
+{"command":"tick","parameters":{"now_ms":1200}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":{"events":[1],"nav":{"seq":0,"time_ms":1105},"bytes":36}}}
+
+# the receiver restarts again
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000000b5040000000000008779f411cf2dbac50002040ee478"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":0,"time_ms":1205,"corrected":false}],"nav":[],"events":[{"id":2,"type":"gnss_restarted","seq":0,"time_ms":1205}]}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"0604ff7ffdffffff","t_ms":1210}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1210,"heading_cdeg":1030,"rate_cdps":null,"calibrated":true,"interference":false},"nav":[{"seq":0,"time_ms":1205,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":1030}],"events":[]}}
+
+# event 1 is waiting out rto_ms, so event 2 goes first
+{"command":"tick","parameters":{"now_ms":1300}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":{"events":[2],"nav":{"seq":0,"time_ms":1205},"bytes":36}}}
+
+# shore has event 2 but not event 1, so it cannot acknowledge yet
+{"command":"tick","parameters":{"now_ms":1400}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":null}}
+{"command":"tick","parameters":{"now_ms":1500}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":null}}
+
+# 400 ms since event 1 was sent: send it again
+{"command":"tick","parameters":{"now_ms":1600}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":{"events":[1],"nav":null,"bytes":16}}}
+
+# event 2's rto_ms has passed too, and its acknowledgement is still in flight
+{"command":"tick","parameters":{"now_ms":1700}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":{"events":[2],"nav":null,"bytes":16}}}
+
+# shore received event 1 at 1700 and acknowledges both
+{"command":"uplink_ack","parameters":{"ack":2}}
+-> {"status":"ok","payload":{"acked":2}}
+{"command":"tick","parameters":{"now_ms":1800}}
+-> {"status":"ok","payload":{"nav":[],"events":[],"uplink":null}}
+{"command":"get_state","parameters":{}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":0,"last_time_ms":1205,"frames":3,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":2},"compass":{"last_t_ms":1210,"last_heading_cdeg":1030,"samples":4,"unusable":0,"bad_frames":0},"pending":[],"uplink":{"acked":2,"unacked":0,"last_nav_sent":{"seq":0,"time_ms":1205}}}}

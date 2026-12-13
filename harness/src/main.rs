@@ -10,6 +10,7 @@ use nav_gateway::compass::history::{MAX_SAMPLES, Sample};
 use nav_gateway::fusion::MAX_QUEUE;
 use nav_gateway::gateway::Storage;
 use nav_gateway::gnss::fix::Fix;
+use nav_gateway::uplink::{MAX_UNACKED, Unacked};
 use protocol::Response;
 use session::Session;
 use std::io::{self, BufWriter, Write};
@@ -21,9 +22,11 @@ fn main() -> io::Result<()> {
     // Enough for any settings that `init` accepts, reserved once.
     let mut samples = vec![Sample::default(); MAX_SAMPLES];
     let mut fixes = vec![Fix::default(); MAX_QUEUE];
+    let mut events = vec![Unacked::EMPTY; MAX_UNACKED];
     let mut session = Session::new(Storage {
         samples: &mut samples,
         fixes: &mut fixes,
+        events: &mut events,
     });
 
     let mut input = io::stdin().lock();

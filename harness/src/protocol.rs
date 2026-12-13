@@ -1,5 +1,5 @@
-//! The JSON commands and responses (spec p. 3 for the format, p. 6-7 and 10 for each
-//! command). Checks every parameter, so that the gateway only ever sees values in the
+//! The JSON commands and responses (spec p. 3 for the format, p. 6-7, 10, and 14 for
+//! each command). Checks every parameter, so that the gateway only ever sees values in the
 //! ranges the spec allows.
 
 use nav_gateway::compass::CompassStats;
@@ -8,6 +8,7 @@ use nav_gateway::fusion::NavSolution;
 use nav_gateway::gateway::{Event, EventKind, GnssState, Output, Settings};
 use nav_gateway::gnss::config::{Config, ConfigSettings, InFlight, Item, MAX_ITEMS, Status};
 use nav_gateway::gnss::timeline::Accepted;
+use nav_gateway::uplink::{Packet, Uplink, UplinkSettings};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -24,6 +25,7 @@ pub enum Command {
     Init {
         settings: Settings,
         config: Option<ConfigParameters>,
+        uplink: Option<UplinkSettings>,
     },
     SerialRx {
         bytes: Vec<u8>,
@@ -39,6 +41,9 @@ pub enum Command {
     SetConfig {
         key: u8,
         value: u16,
+    },
+    UplinkAck {
+        ack: u64,
     },
     GetState,
 }
@@ -63,6 +68,29 @@ struct InitParameters {
     history_ms: u64,
     #[serde(default, deserialize_with = "present")]
     config: Option<ConfigParameters>,
+    #[serde(default, deserialize_with = "present")]
+    uplink: Option<UplinkParameters>,
+}
+
+#[derive(Deserialize)]
+struct UplinkParameters {
+    budget_bytes: u64,
+    rto_ms: u64,
+}
+
+impl UplinkParameters {
+    /// Checks the limits on spec p. 13-14.
+    fn settings(&self) -> Result<UplinkSettings, String> {
+        Ok(UplinkSettings {
+            budget_bytes: in_range("budget_bytes", self.budget_bytes, 24, 1500)?,
+            rto_ms: in_range("rto_ms", self.rto_ms, 1, 600_000)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct UplinkAckParameters {
+    ack: u64,
 }
 
 /// Reads an optional object that may be left out, but must not be `null`.
@@ -158,8 +186,13 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
             if let Some(config) = &config {
                 config.check()?;
             }
+            let uplink = p.uplink.as_ref().map(|u| u.settings()).transpose()?;
             let settings = settings(p)?;
-            Ok(Command::Init { settings, config })
+            Ok(Command::Init {
+                settings,
+                config,
+                uplink,
+            })
         }
         "serial_rx" => {
             let p: SerialRxParameters = read(parameters)?;
@@ -184,6 +217,10 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
         "set_config" => {
             let ItemParameters { key, value } = read(parameters)?;
             Ok(Command::SetConfig { key, value })
+        }
+        "uplink_ack" => {
+            let UplinkAckParameters { ack } = read(parameters)?;
+            Ok(Command::UplinkAck { ack })
         }
         "get_state" => Ok(Command::GetState),
         _ => Err("unknown command".into()),
@@ -235,6 +272,8 @@ fn can_id(text: &str) -> Result<u32, String> {
 
 // ---- Responses ----
 
+// Only one response exists at a time, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", content = "payload", rename_all = "snake_case")]
 pub enum Response {
@@ -251,6 +290,8 @@ pub enum Payload {
         pending: Vec<u16>,
         #[serde(skip_serializing_if = "Option::is_none")]
         config: Option<ConfigJson>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uplink: Option<UplinkJson>,
     },
     SerialRx {
         fixes: Vec<FixJson>,
@@ -269,6 +310,12 @@ pub enum Payload {
         events: Vec<EventJson>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tx: Option<String>,
+        /// The outer `None` means no uplink; the inner one means no packet (`null`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uplink: Option<Option<PacketJson>>,
+    },
+    UplinkAck {
+        acked: u64,
     },
     SetConfig {
         tx: String,
@@ -503,6 +550,56 @@ impl From<InFlight> for InFlightJson {
             txn: sent.txn,
             retries: sent.retries,
             deadline_ms: sent.deadline_ms,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct UplinkJson {
+    acked: u64,
+    unacked: usize,
+    last_nav_sent: Option<NavRefJson>,
+}
+
+impl From<&Uplink<'_>> for UplinkJson {
+    fn from(uplink: &Uplink) -> Self {
+        Self {
+            acked: uplink.acked(),
+            unacked: uplink.unacked(),
+            last_nav_sent: uplink.last_nav_sent().map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct PacketJson {
+    events: Vec<u64>,
+    nav: Option<NavRefJson>,
+    bytes: usize,
+}
+
+impl From<Packet> for PacketJson {
+    fn from(packet: Packet) -> Self {
+        Self {
+            events: packet.events().map(|event| event.id).collect(),
+            nav: packet.nav.map(Into::into),
+            bytes: packet.bytes,
+        }
+    }
+}
+
+/// Identifies a navigation solution.
+#[derive(Debug, Serialize)]
+struct NavRefJson {
+    seq: u16,
+    time_ms: u64,
+}
+
+impl From<NavSolution> for NavRefJson {
+    fn from(nav: NavSolution) -> Self {
+        Self {
+            seq: nav.fix.seq,
+            time_ms: nav.fix.time_ms,
         }
     }
 }

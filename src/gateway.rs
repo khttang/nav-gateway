@@ -10,6 +10,7 @@ use crate::gnss::config::{self, CfgFrame, Config, ConfigSettings, Reply, Unknown
 use crate::gnss::fix::{self, Fix};
 use crate::gnss::framer::{Frame, Framer, FramerStats};
 use crate::gnss::timeline::{Accepted, Last, Timeline};
+use crate::uplink::{AckTooHigh, Packet, Unacked, Uplink, UplinkSettings};
 
 /// The parameters of `init` (spec p. 6).
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +31,8 @@ pub struct Storage<'a> {
     pub samples: &'a mut [Sample],
     /// Should hold `max_pending + 1` fixes.
     pub fixes: &'a mut [Fix],
+    /// Should hold at least 256 events (spec p. 13). Only used with an uplink.
+    pub events: &'a mut [Unacked],
 }
 
 /// Something the gateway produced while handling an input.
@@ -83,6 +86,8 @@ pub struct Gateway<'a> {
     fusion: Fusion<'a>,
     /// Only if `init` had a `config` object.
     config: Option<Config>,
+    /// Only if `init` had an `uplink` object.
+    uplink: Option<Uplink<'a>>,
     ignored_frames: u64,
     bad_fixes: u64,
     last_event_id: u64,
@@ -90,7 +95,12 @@ pub struct Gateway<'a> {
 }
 
 impl<'a> Gateway<'a> {
-    pub fn new(settings: Settings, config: Option<ConfigSettings>, storage: Storage<'a>) -> Self {
+    pub fn new(
+        settings: Settings,
+        config: Option<ConfigSettings>,
+        uplink: Option<UplinkSettings>,
+        storage: Storage<'a>,
+    ) -> Self {
         let history = History::new(settings.history_ms, storage.samples);
         Self {
             framer: Framer::default(),
@@ -103,6 +113,7 @@ impl<'a> Gateway<'a> {
                 storage.fixes,
             ),
             config: config.map(Config::new),
+            uplink: uplink.map(|settings| Uplink::new(settings, storage.events)),
             ignored_frames: 0,
             bad_fixes: 0,
             last_event_id: 0,
@@ -136,8 +147,13 @@ impl<'a> Gateway<'a> {
         Some(reading)
     }
 
-    /// Advances the gateway's clock (spec p. 7).
-    pub fn tick(&mut self, now_ms: u64, out: &mut impl FnMut(Output)) -> Result<(), ClockWentBack> {
+    /// Advances the gateway's clock (spec p. 7). Returns the packet to send to shore, if
+    /// there is one (spec p. 13).
+    pub fn tick(
+        &mut self,
+        now_ms: u64,
+        out: &mut impl FnMut(Output),
+    ) -> Result<Option<Packet>, ClockWentBack> {
         if self.last_tick_ms.is_some_and(|last| now_ms < last) {
             return Err(ClockWentBack);
         }
@@ -148,7 +164,15 @@ impl<'a> Gateway<'a> {
             out(Output::Tx(frame));
         }
         self.send_config(out);
-        Ok(())
+
+        // Last, so that the packet includes everything this tick produced.
+        Ok(self.uplink.as_mut().and_then(|u| u.next_packet(now_ms)))
+    }
+
+    /// Handles an acknowledgement from shore. Returns the highest one so far (spec p. 14).
+    /// Without an uplink nothing was ever sent, so every acknowledgement is too high.
+    pub fn uplink_ack(&mut self, ack: u64) -> Result<u64, AckTooHigh> {
+        self.uplink.as_mut().ok_or(AckTooHigh)?.ack(ack)
     }
 
     /// Changes the desired value of a configuration item (spec p. 10). Without a
@@ -181,6 +205,10 @@ impl<'a> Gateway<'a> {
 
     pub fn config(&self) -> Option<&Config> {
         self.config.as_ref()
+    }
+
+    pub fn uplink(&self) -> Option<&Uplink<'a>> {
+        self.uplink.as_ref()
     }
 
     /// The `seq` of each fix waiting for a heading, oldest first.
@@ -231,7 +259,7 @@ impl<'a> Gateway<'a> {
         self.fusion.push(accepted.fix);
         self.resolve(None, out);
         if let Some(nav) = self.fusion.pop_overflow() {
-            out(Output::Nav(nav));
+            self.emit_nav(nav, out);
         }
     }
 
@@ -240,7 +268,7 @@ impl<'a> Gateway<'a> {
         // Fixes from the old timeline do not wait any longer (our choice, left open on
         // spec p. 6).
         while let Some(nav) = self.fusion.give_up() {
-            out(Output::Nav(nav));
+            self.emit_nav(nav, out);
         }
         let kind = EventKind::GnssRestarted {
             seq: first.seq,
@@ -264,16 +292,27 @@ impl<'a> Gateway<'a> {
 
     fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(Output)) {
         self.last_event_id += 1;
-        out(Output::Event(Event {
+        let event = Event {
             id: self.last_event_id,
             kind,
-        }));
+        };
+        if let Some(uplink) = &mut self.uplink {
+            uplink.add_event(event);
+        }
+        out(Output::Event(event));
+    }
+
+    fn emit_nav(&mut self, nav: NavSolution, out: &mut impl FnMut(Output)) {
+        if let Some(uplink) = &mut self.uplink {
+            uplink.set_nav(nav);
+        }
+        out(Output::Nav(nav));
     }
 
     /// `now_ms` is given only when handling a tick.
     fn resolve(&mut self, now_ms: Option<u64>, out: &mut impl FnMut(Output)) {
         while let Some(nav) = self.fusion.resolve(self.compass.history(), now_ms) {
-            out(Output::Nav(nav));
+            self.emit_nav(nav, out);
         }
     }
 }
@@ -304,6 +343,7 @@ mod tests {
         let storage = Storage {
             samples: &mut [Sample::default(); 1001],
             fixes: &mut [Fix::default(); 3],
+            events: &mut [Unacked::EMPTY; 8],
         };
         let config = ConfigSettings {
             items: &[(1, 10), (2, 3)],
@@ -313,6 +353,10 @@ mod tests {
         test(&mut Gateway::new(
             settings,
             config_on.then_some(config),
+            Some(UplinkSettings {
+                budget_bytes: 40,
+                rto_ms: 400,
+            }),
             storage,
         ));
     }
@@ -375,7 +419,9 @@ mod tests {
     }
 
     fn tick(g: &mut Gateway, now_ms: u64) -> Vec<Short> {
-        collect(|mut out| g.tick(now_ms, &mut out).unwrap())
+        collect(|mut out| {
+            g.tick(now_ms, &mut out).unwrap();
+        })
     }
 
     #[test]
@@ -514,5 +560,22 @@ mod tests {
             assert_eq!(g.set_config(9, 4, &mut |_| {}), Err(UnknownKey));
         });
         with_gateway(|g| assert_eq!(g.set_config(1, 4, &mut |_| {}), Err(UnknownKey)));
+    }
+
+    #[test]
+    fn packet_includes_what_the_same_tick_produced() {
+        with_gateway(|g| {
+            serial(g, &fix_frame(1, 1000));
+            let packet = g.tick(1250, &mut |_| {}).unwrap().unwrap();
+            assert_eq!(packet.nav.map(|nav| nav.fix.seq), Some(1));
+            assert_eq!(packet.events().count(), 0);
+
+            serial(g, &fix_frame(0, 5000)); // restart: event 1
+            let packet = g.tick(1300, &mut |_| {}).unwrap().unwrap();
+            assert_eq!(packet.events().map(|e| e.id).collect::<Vec<_>>(), [1]);
+            assert_eq!(packet.nav, None);
+            assert_eq!(g.uplink_ack(2), Err(AckTooHigh));
+            assert_eq!(g.uplink_ack(1), Ok(1));
+        });
     }
 }

@@ -4,6 +4,7 @@
 use crate::protocol::{self, Command, Outputs, Payload, Response};
 use nav_gateway::gateway::{ClockWentBack, Gateway, Storage};
 use nav_gateway::gnss::config::UnknownKey;
+use nav_gateway::uplink::AckTooHigh;
 
 #[derive(Debug)]
 pub struct Session<'a> {
@@ -33,12 +34,19 @@ impl<'a> Session<'a> {
         let mut out = |output| outputs.add(output);
 
         match (command, &mut self.gateway) {
-            (Command::Init { settings, config }, gateway) => {
+            (
+                Command::Init {
+                    settings,
+                    config,
+                    uplink,
+                },
+                gateway,
+            ) => {
                 let storage = self.storage.take().ok_or("already initialized")?;
                 let items = config.as_ref().map(|c| c.items()).unwrap_or_default();
                 let config = config.as_ref().map(|c| c.settings(&items));
                 Ok(state(
-                    gateway.insert(Gateway::new(settings, config, storage)),
+                    gateway.insert(Gateway::new(settings, config, uplink, storage)),
                 ))
             }
             (_, None) => Err("not initialized".into()),
@@ -60,7 +68,8 @@ impl<'a> Session<'a> {
                 })
             }
             (Command::Tick { now_ms }, Some(gateway)) => match gateway.tick(now_ms, &mut out) {
-                Ok(()) => Ok(Payload::Tick {
+                Ok(packet) => Ok(Payload::Tick {
+                    uplink: gateway.uplink().map(|_| packet.map(Into::into)),
                     tx: gateway.config().map(|_| outputs.tx_hex()),
                     nav: outputs.nav,
                     events: outputs.events,
@@ -81,6 +90,10 @@ impl<'a> Session<'a> {
                     Err(UnknownKey) => Err(format!("key {key} is not in the configuration")),
                 }
             }
+            (Command::UplinkAck { ack }, Some(gateway)) => match gateway.uplink_ack(ack) {
+                Ok(acked) => Ok(Payload::UplinkAck { acked }),
+                Err(AckTooHigh) => Err("ack is higher than every event sent".into()),
+            },
             (Command::GetState, Some(gateway)) => Ok(state(gateway)),
         }
     }
@@ -92,5 +105,6 @@ fn state(gateway: &Gateway) -> Payload {
         compass: gateway.compass_state().into(),
         pending: gateway.pending().collect(),
         config: gateway.config().map(Into::into),
+        uplink: gateway.uplink().map(Into::into),
     }
 }

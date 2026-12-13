@@ -14,3 +14,4 @@ pub mod fusion;
 pub mod gateway;
 pub mod gnss;
 pub mod ring;
+pub mod uplink;
