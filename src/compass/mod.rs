@@ -6,6 +6,7 @@ pub mod history;
 use decode::{Reading, is_compass};
 use history::{History, Sample};
 
+/// Reported by `get_state` (spec p. 7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompassStats {
     /// Time of the newest frame that was not bad.
@@ -33,7 +34,8 @@ impl<'a> Compass<'a> {
         }
     }
 
-    /// Handles one CAN frame. Returns `None` if it is not from the compass or is bad.
+    /// Handles one CAN frame. Returns `None` if it is not from the compass (spec p. 5) or is
+    /// bad (spec p. 6).
     pub fn receive(&mut self, id: u32, data: &[u8], t_ms: u64) -> Option<Reading> {
         if !is_compass(id, self.address) {
             return None;

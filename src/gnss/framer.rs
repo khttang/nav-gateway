@@ -1,6 +1,6 @@
-//! Finds valid frames in the noisy serial byte stream.
+//! Finds valid frames in the noisy serial byte stream (spec p. 5, "Framing").
 //!
-//! Frame layout: sync `A5 5A`, msg_id (1), length (2, little-endian), payload, CRC (2).
+//! Frame layout (spec p. 4): sync `A5 5A`, msg_id (1), length (2, little-endian), payload, CRC (2).
 //! The CRC covers msg_id, length, and payload.
 
 use super::crc::crc16;
@@ -36,6 +36,7 @@ impl Frame {
     }
 }
 
+/// Counters reported by `get_state` (spec p. 7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FramerStats {
     pub frames: u64,
@@ -90,6 +91,7 @@ impl Framer {
                 return None;
             };
             let payload_len = usize::from(u16::from_le_bytes([len_lo, len_hi]));
+            // After a length or CRC error, scanning resumes one byte later (spec p. 5).
             if payload_len > MAX_PAYLOAD {
                 self.stats.length_errors += 1;
                 self.skip(1);

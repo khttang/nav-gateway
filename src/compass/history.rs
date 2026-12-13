@@ -1,8 +1,8 @@
-//! Recent usable compass samples, ordered by time.
+//! Recent usable compass samples, ordered by time (spec p. 6, "Compass Samples").
 
 use crate::ring::Ring;
 
-/// Enough for the longest allowed `history_ms` (600,000) with a sample every millisecond.
+/// Enough for the longest allowed `history_ms` (600,000, spec p. 6) with a sample every millisecond.
 pub const MAX_SAMPLES: usize = 600_001;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -1,4 +1,5 @@
-//! Decodes the compass's J1939 identifier and its 8 data bytes (little-endian).
+//! Decodes the compass's J1939 identifier and its 8 data bytes, which are little-endian
+//! (spec p. 4-5).
 
 const COMPASS_PGN: u32 = 0xFF10;
 const MAX_HEADING: u16 = 35_999;
@@ -11,7 +12,8 @@ const INTERFERENCE: u8 = 1 << 1;
 pub struct Reading {
     pub t_ms: u64,
     /// 0.01 degrees. `None` means the frame is unusable: the heading is not available,
-    /// the compass reports an error, or it reports magnetic interference.
+    /// the compass reports an error (spec p. 5), or it reports magnetic interference (our
+    /// choice, left open on spec p. 6).
     pub heading_cdeg: Option<u16>,
     /// 0.01 degrees per second, if available.
     pub rate_cdps: Option<i16>,
@@ -36,7 +38,8 @@ impl Reading {
     }
 }
 
-/// Whether a 29-bit identifier is the compass message from the given source address.
+/// Whether a 29-bit identifier is the compass message from the given source address
+/// (spec p. 5).
 pub fn is_compass(id: u32, address: u8) -> bool {
     let source = id & 0xFF;
     pgn(id) == COMPASS_PGN && source == u32::from(address)

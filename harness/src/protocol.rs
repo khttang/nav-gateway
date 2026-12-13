@@ -1,4 +1,4 @@
-//! The JSON commands and responses. Checks every parameter, so that the gateway only
+//! The JSON commands and responses (spec p. 3 for the format, p. 6-7 for each command). Checks every parameter, so that the gateway only
 //! ever sees values in the ranges the spec allows.
 
 use nav_gateway::compass::CompassStats;
@@ -102,6 +102,7 @@ fn read<T: DeserializeOwned>(parameters: Map<String, Value>) -> Result<T, String
         .map_err(|e| format!("invalid parameters: {e}"))
 }
 
+/// Checks the limits on spec p. 6.
 fn settings(p: InitParameters) -> Result<Settings, String> {
     // Checked first, because the limits of other settings depend on them.
     let gnss_period_ms = in_range("gnss_period_ms", p.gnss_period_ms, 1, 60_000)?;

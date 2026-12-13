@@ -10,6 +10,7 @@ use crate::gnss::fix::{self, Fix};
 use crate::gnss::framer::{Frame, Framer, FramerStats};
 use crate::gnss::timeline::{Accepted, Last, Timeline};
 
+/// The parameters of `init` (spec p. 6).
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     pub gnss_period_ms: u32,
@@ -40,7 +41,7 @@ pub enum Output {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
-    /// Counts from 1 across all kinds of event.
+    /// Counts from 1 across all kinds of event (spec p. 6).
     pub id: u64,
     pub kind: EventKind,
 }
@@ -50,10 +51,11 @@ pub enum EventKind {
     GnssRestarted { seq: u16, time_ms: u64 },
 }
 
-/// A tick was earlier than the previous one.
+/// A tick was earlier than the previous one, which is not allowed (spec p. 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockWentBack;
 
+/// Reported by `get_state` (spec p. 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GnssState {
     pub last: Option<Last>,
@@ -98,7 +100,7 @@ impl<'a> Gateway<'a> {
         }
     }
 
-    /// Handles bytes read from the GNSS serial port.
+    /// Handles bytes read from the GNSS serial port (spec p. 7).
     pub fn serial_rx(&mut self, bytes: &[u8], out: &mut impl FnMut(Output)) {
         for &byte in bytes {
             self.framer.push(byte);
@@ -108,7 +110,8 @@ impl<'a> Gateway<'a> {
         }
     }
 
-    /// Handles one CAN frame. Returns `None` if it is not from the compass or is bad.
+    /// Handles one CAN frame (spec p. 7). Returns `None` if it is not from the compass or is
+    /// bad.
     pub fn can_rx(
         &mut self,
         id: u32,
@@ -123,7 +126,7 @@ impl<'a> Gateway<'a> {
         Some(reading)
     }
 
-    /// Advances the gateway's clock.
+    /// Advances the gateway's clock (spec p. 7).
     pub fn tick(&mut self, now_ms: u64, out: &mut impl FnMut(Output)) -> Result<(), ClockWentBack> {
         if self.last_tick_ms.is_some_and(|last| now_ms < last) {
             return Err(ClockWentBack);
@@ -179,7 +182,8 @@ impl<'a> Gateway<'a> {
 
     /// `first` is the first fix after the restart.
     fn handle_restart(&mut self, first: Fix, out: &mut impl FnMut(Output)) {
-        // Fixes from the old timeline do not wait any longer.
+        // Fixes from the old timeline do not wait any longer (our choice, left open on
+        // spec p. 6).
         while let Some(nav) = self.fusion.give_up() {
             out(Output::Nav(nav));
         }

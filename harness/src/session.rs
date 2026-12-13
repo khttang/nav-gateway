@@ -1,4 +1,5 @@
-//! Runs commands against the gateway, which exists only after a successful `init`.
+//! Runs commands against the gateway, which exists only after a successful `init`
+//! (spec p. 6).
 
 use crate::protocol::{self, Command, Outputs, Payload, Response};
 use nav_gateway::gateway::{ClockWentBack, Gateway, Storage};

@@ -1,5 +1,5 @@
 //! Follows the receiver's sequence numbers: detects restarts, counts lost fixes, and
-//! repairs bad timestamps.
+//! repairs bad timestamps (spec p. 5).
 
 use super::fix::Fix;
 

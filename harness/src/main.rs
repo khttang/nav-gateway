@@ -1,5 +1,5 @@
 //! Connects the gateway to stdin and stdout: one JSON command per line in, one JSON
-//! response per line out.
+//! response per line out (spec p. 3).
 
 mod lines;
 mod protocol;

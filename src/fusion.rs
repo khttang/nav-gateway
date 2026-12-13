@@ -1,4 +1,4 @@
-//! Matches each position fix with the heading at that instant.
+//! Matches each position fix with the heading at that instant (spec p. 6, "Fusion").
 //!
 //! Fixes wait in a queue until a compass sample at or after their time arrives, or until
 //! they have waited too long. They always leave in order.
@@ -7,7 +7,7 @@ use crate::compass::history::{History, Sample};
 use crate::gnss::fix::Fix;
 use crate::ring::Ring;
 
-/// Enough for the largest allowed `max_pending` (1024), plus the fix that overflows it.
+/// Enough for the largest allowed `max_pending` (1024, spec p. 6), plus the fix that overflows it.
 pub const MAX_QUEUE: usize = 1025;
 
 const FULL_CIRCLE: i64 = 36_000;
@@ -48,7 +48,8 @@ impl<'a> Fusion<'a> {
         self.pending.push(fix);
     }
 
-    /// Removes the oldest fix if its heading is settled. Call until it returns `None`.
+    /// Removes the oldest fix if its heading is settled, following the three rules on spec
+    /// p. 6. Call until it returns `None`.
     /// `now_ms` is given only when handling a tick, since only a tick ends a wait.
     pub fn resolve(&mut self, history: &History, now_ms: Option<u64>) -> Option<NavSolution> {
         let fix = self.pending.get(0)?;
@@ -100,7 +101,8 @@ impl<'a> Fusion<'a> {
     }
 }
 
-/// The heading at `t_ms`, going the shorter way around the circle from `a` to `b`.
+/// The heading at `t_ms`, going the shorter way around the circle from `a` to `b`
+/// (formula on spec p. 6).
 /// Needs `a.t_ms < b.t_ms`, with `t_ms` between them.
 fn interpolate(a: Sample, b: Sample, t_ms: u64) -> u16 {
     let start = i64::from(a.heading_cdeg);

@@ -1,4 +1,4 @@
-//! Decodes the 22-byte payload of a FIX message. All integers are little-endian.
+//! Decodes the 22-byte payload of a FIX message (spec p. 4). All integers are little-endian.
 
 pub const MSG_ID: u8 = 0x01;
 
@@ -22,7 +22,7 @@ pub struct Fix {
 }
 
 impl Fix {
-    /// Returns `None` for a bad fix: the wrong size, or a field out of range.
+    /// Returns `None` for a bad fix: the wrong size, or a field out of range (spec p. 4).
     pub fn decode(payload: &[u8]) -> Option<Self> {
         let (seq, rest) = payload.split_first_chunk()?;
         let (time_ms, rest) = rest.split_first_chunk()?;
