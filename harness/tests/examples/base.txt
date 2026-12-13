@@ -1,0 +1,43 @@
+# The example from the spec (p. 8). "->" marks the expected response.
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":null,"last_time_ms":null,"frames":0,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[]}}
+
+# the compass reports 359.00 degrees, turning at 4 degrees/s
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"3c8c9001fdffffff","t_ms":1000}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1000,"heading_cdeg":35900,"rate_cdps":400,"calibrated":true,"interference":false},"nav":[],"events":[]}}
+
+# two bytes of line noise, then the first part of fix 1
+{"command":"serial_rx","parameters":{"bytes":"ff00a55a0116000100ed0300"}}
+-> {"status":"ok","payload":{"fixes":[],"nav":[],"events":[]}}
+
+# the rest of fix 1 arrives; it waits for a compass sample after it
+{"command":"serial_rx","parameters":{"bytes":"00000000008779f411cf2dbac50002040ea444"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":1,"time_ms":1005,"corrected":false}],"nav":[],"events":[]}}
+
+# the heading at 1005 is interpolated across north: 359.00 + 2.00 * 5/50 = 359.20
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"64009001fdffffff","t_ms":1050}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1050,"heading_cdeg":100,"rate_cdps":400,"calibrated":true,"interference":false},"nav":[{"seq":1,"time_ms":1005,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":35920}],"events":[]}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"2c019001fdffffff","t_ms":1100}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1100,"heading_cdeg":300,"rate_cdps":400,"calibrated":true,"interference":false},"nav":[],"events":[]}}
+
+# fix 2's timestamp is bad; the expected time is 1005 + (2 - 1) * 100 = 1105
+{"command":"serial_rx","parameters":{"bytes":"a55a01160002000f270000000000008779f411cf2dbac50002040e3fb0"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":2,"time_ms":1105,"corrected":true}],"nav":[],"events":[]}}
+
+# the compass has gone quiet, and fix 2 has waited 255 ms
+{"command":"tick","parameters":{"now_ms":1360}}
+-> {"status":"ok","payload":{"nav":[{"seq":2,"time_ms":1105,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":null}],"events":[]}}
+
+# fix 3 is corrupted on the line; fix 4 follows it, so one fix was lost
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000300b5040000000100008779f411cf2dbac50002040e8ccea55a011600040019050000000000008779f411cf2dbac50002040e92d6"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":4,"time_ms":1305,"corrected":false}],"nav":[],"events":[]}}
+
+# the samples around fix 4 are 300 ms apart, more than max_interp_gap_ms
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"bc029001fdffffff","t_ms":1400}}
+-> {"status":"ok","payload":{"sample":{"t_ms":1400,"heading_cdeg":700,"rate_cdps":400,"calibrated":true,"interference":false},"nav":[{"seq":4,"time_ms":1305,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":null}],"events":[]}}
+
+# seq goes from 4 back to 0: the receiver restarted
+{"command":"serial_rx","parameters":{"bytes":"a55a011600000088130000000000008779f411cf2dbac50002040e9591"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":0,"time_ms":5000,"corrected":false}],"nav":[],"events":[{"id":1,"type":"gnss_restarted","seq":0,"time_ms":5000}]}}
+{"command":"get_state","parameters":{}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":0,"last_time_ms":5000,"frames":4,"crc_errors":1,"length_errors":0,"skipped_bytes":31,"ignored_frames":0,"bad_fixes":0,"lost_fixes":1,"restarts":1},"compass":{"last_t_ms":1400,"last_heading_cdeg":700,"samples":4,"unusable":0,"bad_frames":0},"pending":[0]}}

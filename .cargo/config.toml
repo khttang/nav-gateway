@@ -1,0 +1,5 @@
+[alias]
+# Test coverage (needs cargo-llvm-cov). `cargo cov` prints a table, and `cargo cov-html`
+# opens a line-by-line report.
+cov = "llvm-cov --workspace"
+cov-html = "llvm-cov --workspace --open"

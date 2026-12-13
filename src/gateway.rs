@@ -1,0 +1,378 @@
+//! Connects the sensors to fusion and numbers the events.
+//!
+//! The components never call each other: every step that involves two of them is here.
+
+use crate::compass::decode::Reading;
+use crate::compass::history::{History, Sample};
+use crate::compass::{Compass, CompassStats};
+use crate::fusion::{Fusion, NavSolution};
+use crate::gnss::fix::{self, Fix};
+use crate::gnss::framer::{Frame, Framer, FramerStats};
+use crate::gnss::timeline::{Accepted, Last, Timeline};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Settings {
+    pub gnss_period_ms: u32,
+    pub max_jitter_ms: u32,
+    pub compass_address: u8,
+    pub max_interp_gap_ms: u32,
+    pub max_wait_ms: u32,
+    pub max_pending: usize,
+    pub history_ms: u32,
+}
+
+/// Memory lent to the gateway, since it never allocates.
+#[derive(Debug)]
+pub struct Storage<'a> {
+    /// Should hold `history_ms + 1` samples.
+    pub samples: &'a mut [Sample],
+    /// Should hold `max_pending + 1` fixes.
+    pub fixes: &'a mut [Fix],
+}
+
+/// Something the gateway produced while handling an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Fix(Accepted),
+    Nav(NavSolution),
+    Event(Event),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Event {
+    /// Counts from 1 across all kinds of event.
+    pub id: u64,
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    GnssRestarted { seq: u16, time_ms: u64 },
+}
+
+/// A tick was earlier than the previous one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockWentBack;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GnssState {
+    pub last: Option<Last>,
+    pub framer: FramerStats,
+    pub ignored_frames: u64,
+    pub bad_fixes: u64,
+    pub lost_fixes: u64,
+    pub restarts: u64,
+}
+
+/// Each input is a method. Results are handed to `out` one at a time, in order, because
+/// one input can produce any number of them and there is no heap to collect them in.
+#[derive(Debug)]
+pub struct Gateway<'a> {
+    framer: Framer,
+    timeline: Timeline,
+    compass: Compass<'a>,
+    fusion: Fusion<'a>,
+    ignored_frames: u64,
+    bad_fixes: u64,
+    last_event_id: u64,
+    last_tick_ms: Option<u64>,
+}
+
+impl<'a> Gateway<'a> {
+    pub fn new(settings: Settings, storage: Storage<'a>) -> Self {
+        let history = History::new(settings.history_ms, storage.samples);
+        Self {
+            framer: Framer::default(),
+            timeline: Timeline::new(settings.gnss_period_ms, settings.max_jitter_ms),
+            compass: Compass::new(settings.compass_address, history),
+            fusion: Fusion::new(
+                settings.max_interp_gap_ms,
+                settings.max_wait_ms,
+                settings.max_pending,
+                storage.fixes,
+            ),
+            ignored_frames: 0,
+            bad_fixes: 0,
+            last_event_id: 0,
+            last_tick_ms: None,
+        }
+    }
+
+    /// Handles bytes read from the GNSS serial port.
+    pub fn serial_rx(&mut self, bytes: &[u8], out: &mut impl FnMut(Output)) {
+        for &byte in bytes {
+            self.framer.push(byte);
+            while let Some(frame) = self.framer.next_frame() {
+                self.handle_frame(&frame, out);
+            }
+        }
+    }
+
+    /// Handles one CAN frame. Returns `None` if it is not from the compass or is bad.
+    pub fn can_rx(
+        &mut self,
+        id: u32,
+        data: &[u8],
+        t_ms: u64,
+        out: &mut impl FnMut(Output),
+    ) -> Option<Reading> {
+        let reading = self.compass.receive(id, data, t_ms)?;
+        if reading.heading_cdeg.is_some() {
+            self.resolve(None, out);
+        }
+        Some(reading)
+    }
+
+    /// Advances the gateway's clock.
+    pub fn tick(&mut self, now_ms: u64, out: &mut impl FnMut(Output)) -> Result<(), ClockWentBack> {
+        if self.last_tick_ms.is_some_and(|last| now_ms < last) {
+            return Err(ClockWentBack);
+        }
+        self.last_tick_ms = Some(now_ms);
+        self.resolve(Some(now_ms), out);
+        Ok(())
+    }
+
+    pub fn gnss_state(&self) -> GnssState {
+        GnssState {
+            last: self.timeline.last(),
+            framer: self.framer.stats(),
+            ignored_frames: self.ignored_frames,
+            bad_fixes: self.bad_fixes,
+            lost_fixes: self.timeline.lost_fixes(),
+            restarts: self.timeline.restarts(),
+        }
+    }
+
+    pub fn compass_state(&self) -> CompassStats {
+        self.compass.stats()
+    }
+
+    /// The `seq` of each fix waiting for a heading, oldest first.
+    pub fn pending(&self) -> impl Iterator<Item = u16> {
+        self.fusion.pending()
+    }
+
+    fn handle_frame(&mut self, frame: &Frame, out: &mut impl FnMut(Output)) {
+        match frame.msg_id {
+            fix::MSG_ID => match Fix::decode(frame.payload()) {
+                Some(fix) => self.accept_fix(fix, out),
+                None => self.bad_fixes += 1,
+            },
+            _ => self.ignored_frames += 1,
+        }
+    }
+
+    fn accept_fix(&mut self, fix: Fix, out: &mut impl FnMut(Output)) {
+        let accepted = self.timeline.accept(fix);
+        if accepted.restarted {
+            self.handle_restart(accepted.fix, out);
+        }
+        out(Output::Fix(accepted));
+
+        self.fusion.push(accepted.fix);
+        self.resolve(None, out);
+        if let Some(nav) = self.fusion.pop_overflow() {
+            out(Output::Nav(nav));
+        }
+    }
+
+    /// `first` is the first fix after the restart.
+    fn handle_restart(&mut self, first: Fix, out: &mut impl FnMut(Output)) {
+        // Fixes from the old timeline do not wait any longer.
+        while let Some(nav) = self.fusion.give_up() {
+            out(Output::Nav(nav));
+        }
+        let kind = EventKind::GnssRestarted {
+            seq: first.seq,
+            time_ms: first.time_ms,
+        };
+        self.emit(kind, out);
+    }
+
+    fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(Output)) {
+        self.last_event_id += 1;
+        out(Output::Event(Event {
+            id: self.last_event_id,
+            kind,
+        }));
+    }
+
+    /// `now_ms` is given only when handling a tick.
+    fn resolve(&mut self, now_ms: Option<u64>, out: &mut impl FnMut(Output)) {
+        while let Some(nav) = self.fusion.resolve(self.compass.history(), now_ms) {
+            out(Output::Nav(nav));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gnss::crc::crc16;
+    use std::{vec, vec::Vec};
+
+    const COMPASS_ID: u32 = 0x0CFF_102A;
+
+    /// Runs a test with a gateway that has the spec's example settings, but `max_pending` 2.
+    fn with_gateway(test: impl FnOnce(&mut Gateway)) {
+        let settings = Settings {
+            gnss_period_ms: 100,
+            max_jitter_ms: 10,
+            compass_address: 42,
+            max_interp_gap_ms: 120,
+            max_wait_ms: 250,
+            max_pending: 2,
+            history_ms: 1000,
+        };
+        let storage = Storage {
+            samples: &mut [Sample::default(); 1001],
+            fixes: &mut [Fix::default(); 3],
+        };
+        test(&mut Gateway::new(settings, storage));
+    }
+
+    fn frame(msg_id: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0xA5, 0x5A, msg_id];
+        bytes.extend((payload.len() as u16).to_le_bytes());
+        bytes.extend(payload);
+        bytes.extend(crc16(&bytes[2..]).to_le_bytes());
+        bytes
+    }
+
+    fn fix_frame(seq: u16, time_ms: u64) -> Vec<u8> {
+        let mut payload = [0; 22];
+        payload[..2].copy_from_slice(&seq.to_le_bytes());
+        payload[2..10].copy_from_slice(&time_ms.to_le_bytes());
+        frame(fix::MSG_ID, &payload)
+    }
+
+    /// A short form of each output, to keep the expected results readable.
+    #[derive(Debug, PartialEq)]
+    enum Short {
+        Fix(u16),
+        Nav(u16, Option<u16>),
+        Restarted { id: u64, seq: u16 },
+    }
+
+    fn collect(run: impl FnOnce(&mut dyn FnMut(Output))) -> Vec<Short> {
+        let mut outputs = Vec::new();
+        run(&mut |output| {
+            outputs.push(match output {
+                Output::Fix(a) => Short::Fix(a.fix.seq),
+                Output::Nav(n) => Short::Nav(n.fix.seq, n.heading_cdeg),
+                Output::Event(Event {
+                    id,
+                    kind: EventKind::GnssRestarted { seq, .. },
+                }) => Short::Restarted { id, seq },
+            })
+        });
+        outputs
+    }
+
+    fn serial(g: &mut Gateway, bytes: &[u8]) -> Vec<Short> {
+        collect(|mut out| g.serial_rx(bytes, &mut out))
+    }
+
+    fn compass(g: &mut Gateway, heading: u16, t_ms: u64) -> Vec<Short> {
+        let [lo, hi] = heading.to_le_bytes();
+        collect(|mut out| {
+            g.can_rx(COMPASS_ID, &[lo, hi, 0, 0, 1, 0, 0, 0], t_ms, &mut out);
+        })
+    }
+
+    fn tick(g: &mut Gateway, now_ms: u64) -> Vec<Short> {
+        collect(|mut out| g.tick(now_ms, &mut out).unwrap())
+    }
+
+    #[test]
+    fn restart_releases_waiting_fixes_before_the_event_and_the_new_fix() {
+        with_gateway(|g| {
+            serial(g, &fix_frame(7, 1000));
+            serial(g, &fix_frame(8, 1100));
+            assert_eq!(
+                serial(g, &fix_frame(0, 5000)),
+                [
+                    Short::Nav(7, None),
+                    Short::Nav(8, None),
+                    Short::Restarted { id: 1, seq: 0 },
+                    Short::Fix(0),
+                ]
+            );
+            assert_eq!(g.pending().collect::<Vec<_>>(), [0]);
+
+            // A repeated seq is another restart, and event ids keep counting.
+            assert!(serial(g, &fix_frame(0, 5100)).contains(&Short::Restarted { id: 2, seq: 0 }));
+        });
+    }
+
+    #[test]
+    fn a_fix_that_overfills_the_queue_pushes_out_the_oldest() {
+        with_gateway(|g| {
+            let bytes = [fix_frame(1, 1000), fix_frame(2, 1100), fix_frame(3, 1200)].concat();
+            assert_eq!(
+                serial(g, &bytes),
+                [
+                    Short::Fix(1),
+                    Short::Fix(2),
+                    Short::Fix(3),
+                    Short::Nav(1, None)
+                ]
+            );
+            assert_eq!(g.pending().collect::<Vec<_>>(), [2, 3]);
+        });
+    }
+
+    #[test]
+    fn a_fix_the_compass_is_already_past_is_resolved_at_once() {
+        with_gateway(|g| {
+            compass(g, 100, 1000);
+            compass(g, 200, 1100);
+            assert_eq!(
+                serial(g, &fix_frame(1, 1050)),
+                [Short::Fix(1), Short::Nav(1, Some(150))]
+            );
+        });
+    }
+
+    #[test]
+    fn unusable_compass_frames_do_not_release_fixes() {
+        with_gateway(|g| {
+            compass(g, 100, 1000);
+            serial(g, &fix_frame(1, 1050));
+            assert_eq!(compass(g, 0xFFFF, 1100), []);
+            assert_eq!(compass(g, 300, 1120), [Short::Nav(1, Some(183))]);
+        });
+    }
+
+    #[test]
+    fn clock_cannot_go_back_and_a_rejected_tick_changes_nothing() {
+        with_gateway(|g| {
+            serial(g, &fix_frame(1, 1000));
+            assert_eq!(tick(g, 1200), []);
+            assert_eq!(g.tick(1199, &mut |_| {}), Err(ClockWentBack));
+            assert_eq!(tick(g, 1200), []); // the same time is allowed
+            assert_eq!(tick(g, 1250), [Short::Nav(1, None)]);
+        });
+    }
+
+    #[test]
+    fn frames_that_are_not_good_fixes_are_counted_and_skipped() {
+        with_gateway(|g| {
+            let bytes = [
+                fix_frame(1, 1000),
+                frame(0x01, &[0; 21]), // a FIX of the wrong size
+                frame(0x7F, &[1, 2, 3]),
+                fix_frame(2, 1100),
+            ]
+            .concat();
+            assert_eq!(serial(g, &bytes), [Short::Fix(1), Short::Fix(2)]);
+
+            let state = g.gnss_state();
+            assert_eq!(state.framer.frames, 4);
+            assert_eq!(state.framer.skipped_bytes, 0);
+            assert_eq!((state.bad_fixes, state.ignored_frames), (1, 1));
+            assert_eq!((state.lost_fixes, state.restarts), (0, 0));
+        });
+    }
+}
