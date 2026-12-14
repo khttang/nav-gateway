@@ -9,6 +9,8 @@ pub const INIT: &str = r#"{"command":"init","parameters":{"gnss_period_ms":100,"
 
 /// Sends the input to the program and returns its responses.
 pub fn run(input: &[u8]) -> Vec<Value> {
+    // Starts the real program as a second process, which runs `main` in harness/src/main.rs.
+    // Cargo builds it before the tests and sets this variable to its path.
     let mut child = Command::new(env!("CARGO_BIN_EXE_nav-gateway"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
