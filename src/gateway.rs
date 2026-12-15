@@ -268,11 +268,10 @@ impl<'a> Gateway<'a> {
 
     /// `first` is the first fix after the restart.
     fn handle_restart(&mut self, first: Fix, out: &mut impl FnMut(Output)) {
-        // Fixes from the old timeline do not wait any longer (our choice, left open on
-        // spec p. 6).
-        while let Some(nav) = self.fusion.give_up() {
-            self.emit_nav(nav, out);
-        }
+        // Fixes from the old timeline keep waiting for their heading (our choice, left open
+        // on spec p. 6). The compass does not depend on the receiver, and their times are on
+        // the same clock, so their headings still come. The usual limits, max_wait_ms and
+        // max_pending, still apply.
         let kind = EventKind::GnssRestarted {
             seq: first.seq,
             time_ms: first.time_ms,
@@ -430,19 +429,18 @@ mod tests {
     }
 
     #[test]
-    fn restart_releases_waiting_fixes_before_the_event_and_the_new_fix() {
+    fn a_fix_waiting_at_a_restart_still_gets_its_heading() {
         with_gateway(|g| {
+            compass(g, 100, 950);
             serial(g, &fix_frame(7, 1000));
-            serial(g, &fix_frame(8, 1100));
             assert_eq!(
                 serial(g, &fix_frame(0, 5000)),
-                [
-                    Short::Nav(7, None),
-                    Short::Nav(8, None),
-                    Short::Restarted { id: 1, seq: 0 },
-                    Short::Fix(0),
-                ]
+                [Short::Restarted { id: 1, seq: 0 }, Short::Fix(0)]
             );
+            assert_eq!(g.pending().collect::<Vec<_>>(), [7, 0]);
+
+            // The next compass sample resolves the old fix; the new one keeps waiting.
+            assert_eq!(compass(g, 200, 1050), [Short::Nav(7, Some(150))]);
             assert_eq!(g.pending().collect::<Vec<_>>(), [0]);
 
             // A repeated seq is another restart, and event ids keep counting.
@@ -532,7 +530,6 @@ mod tests {
                 [
                     Short::Event(1, EventKind::ConfigApplied { key: 1, value: 10 }),
                     Short::Tx(2, 2),
-                    Short::Nav(5, None),
                     Short::Restarted { id: 2, seq: 0 },
                     Short::Event(3, EventKind::ConfigReapplied),
                     Short::Tx(3, 1), // starts over with the first item
