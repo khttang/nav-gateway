@@ -3,7 +3,7 @@
 Decodes a vessel's serial GNSS receiver and CAN compass, and combines them into a
 navigation solution. Includes both follow-ons: receiver configuration and the uplink.
 
-Design doc: https://docs.google.com/document/d/1SxNLmV5Do4fl-_795FvnaxeufiNqvhfNosWdhpzXe5c/edit?tab=t.0
+Design doc: https://docs.google.com/document/d/1SxNLmV5Do4fl-_795FvnaxeufiNqvhfNosWdhpzXe5c/edit?usp=sharing
 
 ## Run
 
