@@ -33,6 +33,7 @@ cargo cov-html   # coverage line by line
 | `tests/robustness.rs` | the whole gateway on long random inputs with every fault in the spec |
 | `harness/tests/examples.rs` | the program on the spec's three examples and two receiver restarts of our own, and all parameter limits |
 | `harness/tests/fuzz.rs` | the program on damaged commands |
+| `harness/tests/memory.rs` | the program's memory stays flat over 600,000 commands (about 14 MB); `-- --nocapture` prints the figures |
 
 The examples are plain text in `harness/tests/examples/`, so a new one is easy to add.
 
