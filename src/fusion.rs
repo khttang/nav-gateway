@@ -81,8 +81,8 @@ impl<'a> Fusion<'a> {
         }
     }
 
-    /// Gives up on the oldest fix. When the receiver restarts, call until it returns `None`.
-    pub fn give_up(&mut self) -> Option<NavSolution> {
+    /// Gives up on the oldest fix.
+    fn give_up(&mut self) -> Option<NavSolution> {
         self.pending.pop().map(|fix| NavSolution {
             fix,
             heading_cdeg: None,
