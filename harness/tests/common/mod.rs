@@ -17,7 +17,16 @@ pub fn run(input: &[u8]) -> Vec<Value> {
         .spawn()
         .unwrap();
 
-    // Written from another thread, so that neither side can block the other.
+    // The input is written from another thread while this one reads the output, because
+    // pipes hold only a limited amount (often 64 KiB). Writing all the input first could
+    // deadlock on a long input:
+    //   1. The program answers each line, and nobody reads the answers yet, so its stdout
+    //      pipe fills up and it blocks on writing.
+    //   2. While blocked, it stops reading its stdin, so that pipe fills up too.
+    //   3. Then this test blocks on writing, and both sides wait for each other forever.
+    // With two threads, the output is always drained, so both sides keep moving.
+    // When the thread finishes, `stdin` is dropped, which closes the pipe: the program
+    // sees the end of its input and exits, which `wait_with_output` waits for.
     let mut stdin = child.stdin.take().unwrap();
     let input = input.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&input).unwrap());
