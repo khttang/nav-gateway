@@ -141,6 +141,7 @@ impl<'a> Gateway<'a> {
         out: &mut impl FnMut(Output),
     ) -> Option<Reading> {
         let reading = self.compass.receive(id, data, t_ms)?;
+        // Fixes are resolved after every usable sample (spec p. 6).
         if reading.heading_cdeg.is_some() {
             self.resolve(None, out);
         }
@@ -158,7 +159,7 @@ impl<'a> Gateway<'a> {
             return Err(ClockWentBack);
         }
         self.last_tick_ms = Some(now_ms);
-        self.resolve(Some(now_ms), out);
+        self.resolve(Some(now_ms), out); // after every tick (spec p. 6)
 
         if let Some(frame) = self.config.as_mut().and_then(|c| c.tick(now_ms)) {
             out(Output::Tx(frame));
@@ -222,8 +223,9 @@ impl<'a> Gateway<'a> {
                 Some(fix) => self.accept_fix(fix, out),
                 None => self.bad_fixes += 1,
             },
+            // Without a configuration, replies are ignored like any other msg_id (spec p. 9).
             config::ACK | config::NAK if self.config.is_some() => self.handle_reply(frame, out),
-            _ => self.ignored_frames += 1,
+            _ => self.ignored_frames += 1, // spec p. 4
         }
     }
 
@@ -256,6 +258,7 @@ impl<'a> Gateway<'a> {
         }
         out(Output::Fix(accepted));
 
+        // Resolve after every accepted fix, then check the queue's length (spec p. 6).
         self.fusion.push(accepted.fix);
         self.resolve(None, out);
         if let Some(nav) = self.fusion.pop_overflow() {
@@ -276,6 +279,7 @@ impl<'a> Gateway<'a> {
         };
         self.emit(kind, out);
 
+        // Applied items and the one in flight go back to pending (spec p. 10).
         if let Some(config) = &mut self.config {
             config.restart();
             self.emit(EventKind::ConfigReapplied, out);
@@ -290,6 +294,7 @@ impl<'a> Gateway<'a> {
         }
     }
 
+    /// Events are numbered from 1, across all types (spec p. 6).
     fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(Output)) {
         self.last_event_id += 1;
         let event = Event {

@@ -1,4 +1,5 @@
-//! A first-in, first-out ring buffer over storage lent by the caller.
+//! A first-in, first-out ring buffer over storage lent by the caller. Its size never
+//! changes, so memory cannot grow (spec p. 3).
 
 #[derive(Debug)]
 pub struct Ring<'a, T> {

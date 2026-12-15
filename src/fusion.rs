@@ -54,8 +54,11 @@ impl<'a> Fusion<'a> {
     pub fn resolve(&mut self, history: &History, now_ms: Option<u64>) -> Option<NavSolution> {
         let fix = self.pending.get(0)?;
         let heading_cdeg = match history.around(fix.time_ms) {
+            // A sample at the fix's time, or samples on both sides (rules 1 and 2).
             (Some(before), Some(after)) => self.heading_between(before, after, fix.time_ms),
+            // Only a later sample: nothing to interpolate from (rule 2).
             (None, Some(_)) => None,
+            // No later sample yet: wait until a tick max_wait_ms past the fix (rule 3).
             (_, None) => {
                 let deadline = fix.time_ms.saturating_add(self.max_wait_ms);
                 if now_ms.is_none_or(|now| now < deadline) {
@@ -68,7 +71,8 @@ impl<'a> Fusion<'a> {
         Some(NavSolution { fix, heading_cdeg })
     }
 
-    /// Gives up on the oldest fix if the queue is too long. Call after resolving.
+    /// Gives up on the oldest fix if the queue holds more than `max_pending` (spec p. 6).
+    /// Call after resolving.
     pub fn pop_overflow(&mut self) -> Option<NavSolution> {
         if self.pending.len() > self.max_pending {
             self.give_up()
@@ -116,7 +120,7 @@ fn interpolate(a: Sample, b: Sample, t_ms: u64) -> u16 {
     (start + turned).rem_euclid(FULL_CIRCLE) as u16
 }
 
-/// Divides and rounds to the nearest integer, with halves away from zero.
+/// Divides and rounds to the nearest integer, with halves away from zero (spec p. 6).
 fn div_round(numerator: i64, denominator: i64) -> i64 {
     let half = denominator / 2;
     let half = if numerator < 0 { -half } else { half };

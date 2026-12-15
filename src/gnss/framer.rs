@@ -8,7 +8,7 @@ use super::crc::crc16;
 const SYNC: [u8; 2] = [0xA5, 0x5A];
 const HEADER_LEN: usize = 5;
 const CRC_LEN: usize = 2;
-const MAX_PAYLOAD: usize = 256;
+const MAX_PAYLOAD: usize = 256; // spec p. 4
 const MAX_FRAME: usize = HEADER_LEN + MAX_PAYLOAD + CRC_LEN;
 
 #[derive(Debug, Clone)]
@@ -135,7 +135,8 @@ impl Framer {
         self.skip(start);
     }
 
-    /// Drops bytes from the front of buf that did not end up in a valid frame.
+    /// Drops bytes from the front of buf that did not end up in a valid frame. Each one is
+    /// counted as a skipped byte (spec p. 5).
     fn skip(&mut self, count: usize) {
         self.stats.skipped_bytes += self.remove(count) as u64;
     }

@@ -1,4 +1,5 @@
-//! Reads lines of limited length.
+//! Reads lines of limited length. The limit is ours: the spec sets none, but input must
+//! not be able to make memory grow without bound (spec p. 3).
 
 use std::io::{self, BufRead, Read};
 

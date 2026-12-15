@@ -1,4 +1,4 @@
-//! Everything specific to the compass on the CAN bus.
+//! Everything specific to the compass on the CAN bus (spec p. 4-6).
 
 pub mod decode;
 pub mod history;
@@ -41,6 +41,7 @@ impl<'a> Compass<'a> {
             return None;
         }
 
+        // Bad: not exactly 8 data bytes, or not later than the previous frame (spec p. 6).
         let in_order = self.stats.last_t_ms.is_none_or(|last| t_ms > last);
         let (Ok(data), true) = (data.try_into(), in_order) else {
             self.stats.bad_frames += 1;
@@ -48,6 +49,7 @@ impl<'a> Compass<'a> {
         };
 
         let reading = Reading::decode(data, t_ms);
+        // Every frame that is not bad counts, unusable ones too (spec p. 7).
         self.stats.last_t_ms = Some(t_ms);
         if let Some(heading_cdeg) = reading.heading_cdeg {
             self.stats.samples += 1;

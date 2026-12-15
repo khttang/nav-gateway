@@ -2,6 +2,7 @@
 
 pub const MSG_ID: u8 = 0x01;
 
+// Field ranges (spec p. 4).
 const MAX_LAT: u32 = 900_000_000;
 const MAX_LON: u32 = 1_800_000_000;
 const MAX_FIX_TYPE: u8 = 4;

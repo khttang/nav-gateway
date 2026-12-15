@@ -94,7 +94,8 @@ impl Config {
         }
     }
 
-    /// Advances the clock. Returns the frame in flight if it must be sent again.
+    /// Advances the clock. Returns the frame in flight if its deadline is reached; the
+    /// timeout then doubles, up to `max_backoff_ms` (spec p. 9).
     pub fn tick(&mut self, now_ms: u64) -> Option<CfgFrame> {
         self.now_ms = Some(now_ms);
         let sent = self.in_flight.as_mut()?;
@@ -107,7 +108,8 @@ impl Config {
         Some(cfg_frame(sent.txn, sent.key, sent.value))
     }
 
-    /// Sends the first pending item, if nothing is in flight. Call after every change.
+    /// Sends the first pending item in list order, if nothing is in flight and a tick has
+    /// happened (spec p. 9). Call after every change.
     pub fn send_next(&mut self) -> Option<CfgFrame> {
         let now_ms = self.now_ms?;
         if self.in_flight.is_some() {
@@ -121,7 +123,7 @@ impl Config {
 
         item.status = Status::InFlight;
         self.last_txn = match self.last_txn {
-            u8::MAX => 1, // 0 is never used
+            u8::MAX => 1, // 1 to 255, then 1 again (spec p. 9)
             txn => txn + 1,
         };
         self.in_flight = Some(InFlight {

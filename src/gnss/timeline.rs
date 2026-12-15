@@ -3,7 +3,8 @@
 
 use super::fix::Fix;
 
-/// A larger step in `seq` than this, or no step at all, means the receiver restarted.
+/// A larger step in `seq` than this, or no step at all, means the receiver restarted
+/// (spec p. 5). The step is counted mod 65536, so `seq` wrapping from 65535 to 0 is a step of 1.
 const MAX_STEP: u16 = 32767;
 
 /// The newest accepted fix.
@@ -49,21 +50,27 @@ impl Timeline {
         let mut restarted = false;
 
         // Spec p. 5, "Sequence Numbers and Restarts" and "Timestamp Correction".
+        // The first fix of all, and the first after a restart, keep their timestamps.
         if let Some(last) = self.last {
             let step = fix.seq.wrapping_sub(last.seq);
             if (1..=MAX_STEP).contains(&step) {
+                // A step of d means d - 1 fixes were lost (spec p. 5).
                 self.lost_fixes += u64::from(step) - 1;
 
+                // The spec asks for exact arithmetic that never overflows (p. 5).
                 // Fix times are below 2^63 and one step adds less than 2^31, so reaching
                 // the saturation point would take billions of consecutive bad timestamps.
                 let expected = last
                     .time_ms
                     .saturating_add(u64::from(step) * self.gnss_period_ms);
+                // Off by more than max_jitter_ms: use the expected time (spec p. 5).
                 if fix.time_ms.abs_diff(expected) > self.max_jitter_ms {
                     fix.time_ms = expected;
                     corrected = true;
                 }
             } else {
+                // A restart when seq was high can look like a step forward and be missed:
+                // see harness/tests/examples/restart_missed.txt. The spec's rule is kept.
                 self.restarts += 1;
                 restarted = true;
             }
