@@ -224,13 +224,18 @@ mod tests {
     #[test]
     fn restart_from_a_high_seq_is_mistaken_for_lost_fixes() {
         let mut t = timeline();
-        accept(&mut t, 40000, 4_000_000);
+        assert_eq!(accept(&mut t, 40000, 4_000_000), (4_000_000, false, false));
+        assert_eq!((t.lost_fixes(), t.restarts()), (0, 0));
 
-        // The receiver reboots and is back 5 seconds later with a good clock.
+        // The receiver reboots and is back 5 seconds later with a good clock. The step
+        // from 40000 to 0 is 25536, so 25535 fixes are counted as lost and no restart.
         assert_eq!(accept(&mut t, 0, 4_005_000), (6_553_600, true, false));
+        assert_eq!((t.lost_fixes(), t.restarts()), (25535, 0));
+
+        // Each later fix is a step of 1: nothing more is lost, but its time is replaced too.
         assert_eq!(accept(&mut t, 1, 4_005_100), (6_553_700, true, false));
+        assert_eq!((t.lost_fixes(), t.restarts()), (25535, 0));
         assert_eq!(accept(&mut t, 2, 4_005_200), (6_553_800, true, false));
-        assert_eq!(t.lost_fixes(), 25535);
-        assert_eq!(t.restarts(), 0);
+        assert_eq!((t.lost_fixes(), t.restarts()), (25535, 0));
     }
 }
