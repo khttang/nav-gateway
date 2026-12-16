@@ -12,6 +12,7 @@
 extern crate std;
 
 pub mod compass;
+pub mod error;
 pub mod fusion;
 pub mod gateway;
 pub mod gnss;

@@ -1,12 +1,12 @@
 //! The JSON commands and responses (spec p. 3 for the format, p. 6-7, 10, and 14 for
-//! each command). Checks every parameter, so that the gateway only ever sees values in the
-//! ranges the spec allows.
+//! each command). Checks the format here; the gateway checks the ranges of its settings
+//! itself (`Gateway::check_settings`).
 
 use nav_gateway::compass::CompassStats;
 use nav_gateway::compass::decode::Reading;
 use nav_gateway::fusion::NavSolution;
 use nav_gateway::gateway::{Event, EventKind, GnssState, Output, Settings};
-use nav_gateway::gnss::config::{Config, ConfigSettings, InFlight, Item, MAX_ITEMS, Status};
+use nav_gateway::gnss::config::{Config, ConfigSettings, InFlight, Item, Status};
 use nav_gateway::gnss::timeline::Accepted;
 use nav_gateway::uplink::{Packet, Uplink, UplinkSettings};
 use serde::de::DeserializeOwned;
@@ -79,12 +79,11 @@ struct UplinkParameters {
 }
 
 impl UplinkParameters {
-    /// Checks the limits on spec p. 13-14.
-    fn settings(&self) -> Result<UplinkSettings, String> {
-        Ok(UplinkSettings {
-            budget_bytes: in_range("budget_bytes", self.budget_bytes, 24, 1500)?,
-            rto_ms: in_range("rto_ms", self.rto_ms, 1, 600_000)?,
-        })
+    fn settings(&self) -> UplinkSettings {
+        UplinkSettings {
+            budget_bytes: saturate(self.budget_bytes),
+            rto_ms: saturate(self.rto_ms),
+        }
     }
 }
 
@@ -113,32 +112,6 @@ struct ItemParameters {
 }
 
 impl ConfigParameters {
-    /// Checks the limits on spec p. 10.
-    fn check(&self) -> Result<(), String> {
-        if !(1..=MAX_ITEMS).contains(&self.items.len()) {
-            return Err(format!("items must have from 1 to {MAX_ITEMS} entries"));
-        }
-        for (i, item) in self.items.iter().enumerate() {
-            if self
-                .items
-                .iter()
-                .skip(i + 1)
-                .any(|other| other.key == item.key)
-            {
-                return Err(format!("key {} is in items twice", item.key));
-            }
-        }
-        let timeout = u64::from(self.ack_timeout_ms);
-        in_range::<u32>("ack_timeout_ms", timeout, 1, 60_000)?;
-        in_range::<u32>(
-            "max_backoff_ms",
-            self.max_backoff_ms.into(),
-            timeout,
-            600_000,
-        )?;
-        Ok(())
-    }
-
     pub fn items(&self) -> Vec<(u8, u16)> {
         self.items
             .iter()
@@ -183,11 +156,8 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
         "init" => {
             let mut p: InitParameters = read(parameters)?;
             let config = p.config.take();
-            if let Some(config) = &config {
-                config.check()?;
-            }
-            let uplink = p.uplink.as_ref().map(|u| u.settings()).transpose()?;
-            let settings = settings(p)?;
+            let uplink = p.uplink.as_ref().map(UplinkParameters::settings);
+            let settings = settings(p);
             Ok(Command::Init {
                 settings,
                 config,
@@ -232,21 +202,38 @@ fn read<T: DeserializeOwned>(parameters: Map<String, Value>) -> Result<T, String
         .map_err(|e| format!("invalid parameters: {e}"))
 }
 
-/// Checks the limits on spec p. 6.
-fn settings(p: InitParameters) -> Result<Settings, String> {
-    // Checked first, because the limits of other settings depend on them.
-    let gnss_period_ms = in_range("gnss_period_ms", p.gnss_period_ms, 1, 60_000)?;
-    let max_interp_gap_ms = in_range("max_interp_gap_ms", p.max_interp_gap_ms, 1, 60_000)?;
+fn settings(p: InitParameters) -> Settings {
+    Settings {
+        gnss_period_ms: saturate(p.gnss_period_ms),
+        max_jitter_ms: saturate(p.max_jitter_ms),
+        compass_address: saturate(p.compass_address),
+        max_interp_gap_ms: saturate(p.max_interp_gap_ms),
+        max_wait_ms: saturate(p.max_wait_ms),
+        max_pending: saturate(p.max_pending),
+        history_ms: saturate(p.history_ms),
+    }
+}
 
-    Ok(Settings {
-        gnss_period_ms,
-        max_jitter_ms: in_range("max_jitter_ms", p.max_jitter_ms, 0, p.gnss_period_ms - 1)?,
-        compass_address: in_range("compass_address", p.compass_address, 0, 253)?,
-        max_interp_gap_ms,
-        max_wait_ms: in_range("max_wait_ms", p.max_wait_ms, 0, 60_000)?,
-        max_pending: in_range("max_pending", p.max_pending, 1, 1024)?,
-        history_ms: in_range("history_ms", p.history_ms, p.max_interp_gap_ms, 600_000)?,
-    })
+/// Converts to the type the gateway uses. A value too big for it becomes the type's largest
+/// value, which every setting refuses, so the gateway still reports it as out of range.
+fn saturate<T: TryFrom<u64> + Bounded>(value: u64) -> T {
+    T::try_from(value).unwrap_or(T::MAX)
+}
+
+trait Bounded {
+    const MAX: Self;
+}
+
+impl Bounded for u8 {
+    const MAX: Self = u8::MAX;
+}
+
+impl Bounded for u32 {
+    const MAX: Self = u32::MAX;
+}
+
+impl Bounded for usize {
+    const MAX: Self = usize::MAX;
 }
 
 /// Checks a value against its limits and converts it to the type the gateway uses.

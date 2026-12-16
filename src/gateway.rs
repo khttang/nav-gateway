@@ -5,6 +5,7 @@
 use crate::compass::decode::Reading;
 use crate::compass::history::{History, Sample};
 use crate::compass::{Compass, CompassStats};
+use crate::error::{SettingsError, in_range};
 use crate::fusion::{Fusion, NavSolution};
 use crate::gnss::config::{self, CfgFrame, Config, ConfigSettings, Reply, UnknownKey};
 use crate::gnss::fix::{self, Fix};
@@ -95,14 +96,33 @@ pub struct Gateway<'a> {
 }
 
 impl<'a> Gateway<'a> {
+    /// Checks every setting, so that no front end can skip a check.
+    pub fn check_settings(
+        settings: &Settings,
+        config: Option<&ConfigSettings>,
+        uplink: Option<&UplinkSettings>,
+    ) -> Result<(), SettingsError> {
+        config.map(ConfigSettings::check).transpose()?;
+        uplink.map(UplinkSettings::check).transpose()?;
+        check(settings)
+    }
+
+    /// Refuses settings that `check_settings` refuses. The storage is then lost, so a front
+    /// end that wants to try again calls `check_settings` first.
     pub fn new(
         settings: Settings,
         config: Option<ConfigSettings>,
         uplink: Option<UplinkSettings>,
         storage: Storage<'a>,
-    ) -> Self {
+    ) -> Result<Self, SettingsError> {
+        Self::check_settings(&settings, config.as_ref(), uplink.as_ref())?;
+        let config = config.map(Config::new).transpose()?;
+        let uplink = uplink
+            .map(|settings| Uplink::new(settings, storage.events))
+            .transpose()?;
+
         let history = History::new(settings.history_ms, storage.samples);
-        Self {
+        Ok(Self {
             framer: Framer::default(),
             timeline: Timeline::new(settings.gnss_period_ms, settings.max_jitter_ms),
             compass: Compass::new(settings.compass_address, history),
@@ -112,13 +132,13 @@ impl<'a> Gateway<'a> {
                 settings.max_pending,
                 storage.fixes,
             ),
-            config: config.map(Config::new),
-            uplink: uplink.map(|settings| Uplink::new(settings, storage.events)),
+            config,
+            uplink,
             ignored_frames: 0,
             bad_fixes: 0,
             last_event_id: 0,
             last_tick_ms: None,
-        }
+        })
     }
 
     /// Handles bytes read from the GNSS serial port (spec p. 7).
@@ -321,6 +341,22 @@ impl<'a> Gateway<'a> {
     }
 }
 
+/// Checks the limits on spec p. 6.
+fn check(s: &Settings) -> Result<(), SettingsError> {
+    // Checked first, because the limits of other settings depend on them.
+    in_range("gnss_period_ms", s.gnss_period_ms, 1, 60_000)?;
+    in_range("max_interp_gap_ms", s.max_interp_gap_ms, 1, 60_000)?;
+
+    let max_jitter = u64::from(s.gnss_period_ms) - 1;
+    in_range("max_jitter_ms", s.max_jitter_ms, 0, max_jitter)?;
+    in_range("compass_address", s.compass_address, 0, 253)?;
+    in_range("max_wait_ms", s.max_wait_ms, 0, 60_000)?;
+    let max_pending = u64::try_from(s.max_pending).unwrap_or(u64::MAX);
+    in_range("max_pending", max_pending, 1, 1024)?;
+    let min_history = s.max_interp_gap_ms.into();
+    in_range("history_ms", s.history_ms, min_history, 600_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,15 +390,18 @@ mod tests {
             ack_timeout_ms: 200,
             max_backoff_ms: 800,
         };
-        test(&mut Gateway::new(
-            settings,
-            config_on.then_some(config),
-            Some(UplinkSettings {
-                budget_bytes: 40,
-                rto_ms: 400,
-            }),
-            storage,
-        ));
+        test(
+            &mut Gateway::new(
+                settings,
+                config_on.then_some(config),
+                Some(UplinkSettings {
+                    budget_bytes: 40,
+                    rto_ms: 400,
+                }),
+                storage,
+            )
+            .unwrap(),
+        );
     }
 
     fn frame(msg_id: u8, payload: &[u8]) -> Vec<u8> {
@@ -579,5 +618,190 @@ mod tests {
             assert_eq!(g.uplink_ack(2), Err(AckTooHigh));
             assert_eq!(g.uplink_ack(1), Ok(1));
         });
+    }
+
+    const EXAMPLE: Settings = Settings {
+        gnss_period_ms: 100,
+        max_jitter_ms: 10,
+        compass_address: 42,
+        max_interp_gap_ms: 120,
+        max_wait_ms: 250,
+        max_pending: 8,
+        history_ms: 1000,
+    };
+
+    #[test]
+    fn settings_must_be_in_range() {
+        let out_of_range = |name, min, max| Err(SettingsError::OutOfRange { name, min, max });
+        let cases = [
+            (
+                Settings {
+                    gnss_period_ms: 0,
+                    ..EXAMPLE
+                },
+                out_of_range("gnss_period_ms", 1, 60_000),
+            ),
+            (
+                Settings {
+                    gnss_period_ms: 60_000,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    gnss_period_ms: 60_001,
+                    ..EXAMPLE
+                },
+                out_of_range("gnss_period_ms", 1, 60_000),
+            ),
+            (
+                Settings {
+                    max_interp_gap_ms: 0,
+                    ..EXAMPLE
+                },
+                out_of_range("max_interp_gap_ms", 1, 60_000),
+            ),
+            (
+                Settings {
+                    max_interp_gap_ms: 60_001,
+                    ..EXAMPLE
+                },
+                out_of_range("max_interp_gap_ms", 1, 60_000),
+            ),
+            (
+                Settings {
+                    max_jitter_ms: 0,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    max_jitter_ms: 99,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    max_jitter_ms: 100,
+                    ..EXAMPLE
+                },
+                out_of_range("max_jitter_ms", 0, 99),
+            ),
+            (
+                Settings {
+                    compass_address: 253,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    compass_address: 254,
+                    ..EXAMPLE
+                },
+                out_of_range("compass_address", 0, 253),
+            ),
+            (
+                Settings {
+                    max_wait_ms: 0,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    max_wait_ms: 60_001,
+                    ..EXAMPLE
+                },
+                out_of_range("max_wait_ms", 0, 60_000),
+            ),
+            (
+                Settings {
+                    max_pending: 0,
+                    ..EXAMPLE
+                },
+                out_of_range("max_pending", 1, 1024),
+            ),
+            (
+                Settings {
+                    max_pending: 1024,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    max_pending: 1025,
+                    ..EXAMPLE
+                },
+                out_of_range("max_pending", 1, 1024),
+            ),
+            (
+                Settings {
+                    history_ms: 120,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    history_ms: 119,
+                    ..EXAMPLE
+                },
+                out_of_range("history_ms", 120, 600_000),
+            ),
+            (
+                Settings {
+                    history_ms: 600_000,
+                    ..EXAMPLE
+                },
+                Ok(()),
+            ),
+            (
+                Settings {
+                    history_ms: 600_001,
+                    ..EXAMPLE
+                },
+                out_of_range("history_ms", 120, 600_000),
+            ),
+        ];
+        for (settings, expected) in cases {
+            assert_eq!(check(&settings), expected, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn new_refuses_bad_config_and_uplink_settings() {
+        let mut samples = vec![Sample::default(); 1001];
+        let mut fixes = [Fix::default(); 9];
+        let mut events = [Unacked::EMPTY; 8];
+        let mut new = |config, uplink| {
+            let storage = Storage {
+                samples: &mut samples,
+                fixes: &mut fixes,
+                events: &mut events,
+            };
+            Gateway::new(EXAMPLE, config, uplink, storage).map(|_| ())
+        };
+        let config = ConfigSettings {
+            items: &[(5, 1), (5, 2)],
+            ack_timeout_ms: 200,
+            max_backoff_ms: 800,
+        };
+        let uplink = UplinkSettings {
+            budget_bytes: 23,
+            rto_ms: 400,
+        };
+        assert_eq!(new(None, None), Ok(()));
+        assert_eq!(new(Some(config), None), Err(SettingsError::DuplicateKey(5)));
+        let budget = SettingsError::OutOfRange {
+            name: "budget_bytes",
+            min: 24,
+            max: 1500,
+        };
+        assert_eq!(new(None, Some(uplink)), Err(budget));
     }
 }

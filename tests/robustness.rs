@@ -147,7 +147,8 @@ fn run(inputs: &[Input], with_uplink: bool) -> (Vec<Output>, Vec<u16>) {
         Some(config),
         with_uplink.then_some(uplink),
         storage,
-    );
+    )
+    .unwrap();
 
     let mut outputs = Vec::new();
     let mut out = |output| outputs.push(output);
