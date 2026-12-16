@@ -35,6 +35,13 @@ impl<'a> Fusion<'a> {
         max_pending: usize,
         storage: &'a mut [Fix],
     ) -> Self {
+        // With less, a full queue would drop its oldest fix with no nav output.
+        debug_assert!(
+            storage.len() > max_pending,
+            "storage holds {} fixes, needs max_pending + 1 = {}",
+            storage.len(),
+            max_pending + 1
+        );
         Self {
             pending: Ring::new(storage),
             max_interp_gap_ms: max_interp_gap_ms.into(),
@@ -287,5 +294,19 @@ mod tests {
         assert_eq!((nav.fix.seq, nav.heading_cdeg), (1, None));
         assert_eq!(f.pop_overflow(), None);
         assert_eq!(f.pending().collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn storage_of_max_pending_plus_one_is_accepted() {
+        let mut fixes = [Fix::default(); 3];
+        Fusion::new(120, 250, 2, &mut fixes);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "needs max_pending + 1 = 3")]
+    fn storage_of_max_pending_is_too_small() {
+        let mut fixes = [Fix::default(); 2];
+        Fusion::new(120, 250, 2, &mut fixes);
     }
 }
