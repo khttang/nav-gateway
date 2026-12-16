@@ -42,12 +42,17 @@ impl<'a> Session<'a> {
                 },
                 gateway,
             ) => {
-                let storage = self.storage.take().ok_or("already initialized")?;
+                if self.storage.is_none() {
+                    return Err("already initialized".into());
+                }
                 let items = config.as_ref().map(|c| c.items()).unwrap_or_default();
                 let config = config.as_ref().map(|c| c.settings(&items));
-                Ok(state(
-                    gateway.insert(Gateway::new(settings, config, uplink, storage)),
-                ))
+                // Checked before the storage is lent, so that a refused init changes nothing.
+                Gateway::check_settings(&settings, config.as_ref(), uplink.as_ref())
+                    .map_err(|e| e.to_string())?;
+                let storage = self.storage.take().ok_or("already initialized")?;
+                let new = Gateway::new(settings, config, uplink, storage);
+                Ok(state(gateway.insert(new.map_err(|e| e.to_string())?)))
             }
             (_, None) => Err("not initialized".into()),
             (Command::SerialRx { bytes }, Some(gateway)) => {

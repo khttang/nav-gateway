@@ -5,6 +5,7 @@
 //! packet is the caller's job, and an acknowledgement is just another input whenever it
 //! arrives. So a slow or dead link cannot hold up the sensors or fusion.
 
+use crate::error::{SettingsError, in_range};
 use crate::fusion::NavSolution;
 use crate::gateway::{Event, EventKind};
 use crate::ring::Ring;
@@ -26,6 +27,15 @@ const MAX_EVENTS: usize = (1500 - HEADER) / EVENT;
 pub struct UplinkSettings {
     pub budget_bytes: usize,
     pub rto_ms: u32,
+}
+
+impl UplinkSettings {
+    /// Checks the limits on spec p. 13-14.
+    pub fn check(&self) -> Result<(), SettingsError> {
+        let budget_bytes = u64::try_from(self.budget_bytes).unwrap_or(u64::MAX);
+        in_range("budget_bytes", budget_bytes, 24, 1500)?;
+        in_range("rto_ms", self.rto_ms, 1, 600_000)
+    }
 }
 
 /// An event that shore has not acknowledged.
@@ -81,9 +91,14 @@ pub struct Uplink<'a> {
 }
 
 impl<'a> Uplink<'a> {
-    /// `storage` sets how many unacknowledged events can be held.
-    pub fn new(settings: UplinkSettings, storage: &'a mut [Unacked]) -> Self {
-        Self {
+    /// Refuses settings that `UplinkSettings::check` refuses. `storage` sets how many
+    /// unacknowledged events can be held.
+    pub fn new(
+        settings: UplinkSettings,
+        storage: &'a mut [Unacked],
+    ) -> Result<Self, SettingsError> {
+        settings.check()?;
+        Ok(Self {
             budget_bytes: settings.budget_bytes,
             rto_ms: settings.rto_ms.into(),
             unacked: Ring::new(storage),
@@ -92,7 +107,7 @@ impl<'a> Uplink<'a> {
             unsent_nav: None,
             last_nav_sent: None,
             nav_passed_over: false,
-        }
+        })
     }
 
     /// Adds an event to report.
@@ -205,7 +220,7 @@ mod tests {
             budget_bytes,
             rto_ms: 400,
         };
-        Uplink::new(settings, storage)
+        Uplink::new(settings, storage).unwrap()
     }
 
     fn event(id: u64) -> Event {
@@ -380,5 +395,38 @@ mod tests {
             }
             assert_eq!(u.unacked(), 0);
         }
+    }
+
+    #[test]
+    fn settings_must_be_in_range() {
+        let mut storage = [Unacked::EMPTY; 4];
+        let mut check = |budget_bytes, rto_ms| {
+            Uplink::new(
+                UplinkSettings {
+                    budget_bytes,
+                    rto_ms,
+                },
+                &mut storage,
+            )
+            .map(|_| ())
+        };
+        let budget = SettingsError::OutOfRange {
+            name: "budget_bytes",
+            min: 24,
+            max: 1500,
+        };
+        let rto = SettingsError::OutOfRange {
+            name: "rto_ms",
+            min: 1,
+            max: 600_000,
+        };
+        assert_eq!(check(23, 400), Err(budget));
+        assert_eq!(check(24, 400), Ok(()));
+        assert_eq!(check(1500, 400), Ok(()));
+        assert_eq!(check(1501, 400), Err(budget));
+        assert_eq!(check(100, 0), Err(rto));
+        assert_eq!(check(100, 1), Ok(()));
+        assert_eq!(check(100, 600_000), Ok(()));
+        assert_eq!(check(100, 600_001), Err(rto));
     }
 }

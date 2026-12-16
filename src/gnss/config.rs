@@ -2,6 +2,7 @@
 //! the answer, sends again when none comes, and starts over after a receiver restart.
 
 use super::crc::crc16;
+use crate::error::{SettingsError, in_range};
 
 pub const MAX_ITEMS: usize = 16;
 
@@ -16,11 +17,33 @@ pub type CfgFrame = [u8; 11];
 /// The `config` object of `init` (spec p. 10).
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigSettings<'s> {
-    /// Key and value of each item, in the order they are sent. At most `MAX_ITEMS`, and
-    /// the keys must be unique.
+    /// Key and value of each item, in the order they are sent: 1 to `MAX_ITEMS` items,
+    /// with unique keys. `check` checks this.
     pub items: &'s [(u8, u16)],
     pub ack_timeout_ms: u32,
     pub max_backoff_ms: u32,
+}
+
+impl ConfigSettings<'_> {
+    /// Checks the limits on spec p. 10.
+    pub fn check(&self) -> Result<(), SettingsError> {
+        if !(1..=MAX_ITEMS).contains(&self.items.len()) {
+            return Err(SettingsError::ItemCount);
+        }
+        for (i, &(key, _)) in self.items.iter().enumerate() {
+            if self
+                .items
+                .iter()
+                .skip(i + 1)
+                .any(|&(other, _)| other == key)
+            {
+                return Err(SettingsError::DuplicateKey(key));
+            }
+        }
+        in_range("ack_timeout_ms", self.ack_timeout_ms, 1, 60_000)?;
+        let min_backoff = self.ack_timeout_ms.into();
+        in_range("max_backoff_ms", self.max_backoff_ms, min_backoff, 600_000)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +97,9 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn new(settings: ConfigSettings) -> Self {
+    /// Refuses settings that `ConfigSettings::check` refuses.
+    pub fn new(settings: ConfigSettings) -> Result<Self, SettingsError> {
+        settings.check()?;
         let mut items = [None; MAX_ITEMS];
         for (slot, &(key, value)) in items.iter_mut().zip(settings.items) {
             *slot = Some(Item {
@@ -83,7 +108,7 @@ impl Config {
                 status: Status::Pending,
             });
         }
-        Self {
+        Ok(Self {
             items,
             ack_timeout_ms: settings.ack_timeout_ms.into(),
             max_backoff_ms: settings.max_backoff_ms.into(),
@@ -91,7 +116,7 @@ impl Config {
             last_txn: 0,
             now_ms: None,
             ignored_replies: 0,
-        }
+        })
     }
 
     /// Advances the clock. Returns the frame in flight if its deadline is reached; the
@@ -232,6 +257,7 @@ mod tests {
             ack_timeout_ms: 200,
             max_backoff_ms: 800,
         })
+        .unwrap()
     }
 
     /// Ticks the way the gateway does.
@@ -300,7 +326,8 @@ mod tests {
             items: &[(1, 10)],
             ack_timeout_ms: 200,
             max_backoff_ms: 300,
-        });
+        })
+        .unwrap();
         tick(&mut c, 0);
         tick(&mut c, 200);
         assert_eq!(c.in_flight().unwrap().deadline_ms, 500);
@@ -373,5 +400,57 @@ mod tests {
         }
         assert_eq!(txns[..2], [1, 2]);
         assert_eq!(txns[254..], [255, 1]);
+    }
+
+    fn settings(
+        items: &[(u8, u16)],
+        ack_timeout_ms: u32,
+        max_backoff_ms: u32,
+    ) -> Result<(), SettingsError> {
+        Config::new(ConfigSettings {
+            items,
+            ack_timeout_ms,
+            max_backoff_ms,
+        })
+        .map(|_| ())
+    }
+
+    #[test]
+    fn item_count_must_be_from_1_to_16() {
+        let all: Vec<(u8, u16)> = (0..17).map(|key| (key, 0)).collect();
+        assert_eq!(settings(&[], 200, 800), Err(SettingsError::ItemCount));
+        assert_eq!(settings(&all[..1], 200, 800), Ok(()));
+        assert_eq!(settings(&all[..16], 200, 800), Ok(()));
+        assert_eq!(settings(&all, 200, 800), Err(SettingsError::ItemCount));
+    }
+
+    #[test]
+    fn keys_must_be_unique() {
+        let items = [(5, 1), (6, 1), (5, 2)];
+        assert_eq!(
+            settings(&items, 200, 800),
+            Err(SettingsError::DuplicateKey(5))
+        );
+    }
+
+    #[test]
+    fn timeouts_must_be_in_range() {
+        let items = [(1, 10)];
+        let timeout = |min, max| SettingsError::OutOfRange {
+            name: "ack_timeout_ms",
+            min,
+            max,
+        };
+        let backoff = |min, max| SettingsError::OutOfRange {
+            name: "max_backoff_ms",
+            min,
+            max,
+        };
+        assert_eq!(settings(&items, 0, 800), Err(timeout(1, 60_000)));
+        assert_eq!(settings(&items, 1, 1), Ok(()));
+        assert_eq!(settings(&items, 60_000, 600_000), Ok(()));
+        assert_eq!(settings(&items, 60_001, 600_000), Err(timeout(1, 60_000)));
+        assert_eq!(settings(&items, 200, 199), Err(backoff(200, 600_000)));
+        assert_eq!(settings(&items, 200, 600_001), Err(backoff(200, 600_000)));
     }
 }
