@@ -1,5 +1,13 @@
 # Nav sensor gateway
 
+[![CI](https://github.com/khttang/nav-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/khttang/nav-gateway/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/Version-v0.1.0-blue?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-1.88%2B-brightgreen?style=flat-square)
+![no_std](https://img.shields.io/badge/core-no__std%2C%20no%20heap-orange?style=flat-square)
+![unsafe](https://img.shields.io/badge/unsafe-forbidden-success?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-113%20passing-brightgreen?style=flat-square)
+![Coverage](https://img.shields.io/badge/Coverage-99.7%25%20lines-brightgreen?style=flat-square)
+
 Decodes a vessel's serial GNSS receiver and CAN compass, and combines them into a
 navigation solution. Includes both follow-ons: receiver configuration and the uplink.
 
