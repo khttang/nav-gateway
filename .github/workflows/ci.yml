@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check
@@ -23,3 +23,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Coverage
+        # The README's coverage badge says 99.7%; fail if lines covered drop below 99%.
+        run: cargo llvm-cov --workspace --fail-under-lines 99
