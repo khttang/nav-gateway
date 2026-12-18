@@ -180,7 +180,7 @@ impl<'a> Uplink<'a> {
         {
             packet.nav = Some(nav);
             packet.bytes += NAV;
-            self.last_nav_sent = Some(nav);
+            self.last_nav_sent = packet.nav;
         }
     }
 
@@ -271,19 +271,25 @@ mod tests {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn events_and_solutions_take_turns_when_both_do_not_fit() {
         // With 24 bytes a packet holds one or the other; with 40, three events or both.
+        // Each entry is (events, has a solution, bytes), where bytes is the 4-byte header
+        // plus 12 per event and 20 for a solution (spec p. 13).
         for (budget, expected) in [
-            (24, [(1, false), (0, true), (1, false), (0, true)]),
-            (40, [(3, false), (1, true), (3, false), (1, true)]),
+            (24, [(1, false, 16), (0, true, 24), (1, false, 16), (0, true, 24)]),
+            (40, [(3, false, 40), (1, true, 36), (3, false, 40), (1, true, 36)]),
         ] {
             let mut storage = [Unacked::EMPTY; 20];
             let mut u = uplink(budget, &mut storage);
             (1..=20).for_each(|id| u.add_event(event(id)));
-            for (i, (events, has_nav)) in expected.into_iter().enumerate() {
+            for (i, (n_events, has_nav, bytes)) in expected.into_iter().enumerate() {
                 u.set_nav(nav(i as u16)); // a new solution before every tick
-                let (ids, nav, _) = send(&mut u, i as u64 * 100).unwrap();
-                assert_eq!((ids.len(), nav.is_some()), (events, has_nav));
+                let (ids, nav, sent_bytes) = send(&mut u, i as u64 * 100).unwrap();
+                assert_eq!(
+                    (ids.len(), nav.is_some(), sent_bytes),
+                    (n_events, has_nav, bytes)
+                );
             }
         }
     }

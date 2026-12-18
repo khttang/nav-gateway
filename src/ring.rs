@@ -1,5 +1,12 @@
 //! A first-in, first-out ring buffer over storage lent by the caller. Its size never
 //! changes, so memory cannot grow (spec p. 3).
+//!
+//! Why not `VecDeque` with a length cap: it would be shorter, but it needs a heap, and
+//! this library is `no_std` and never allocates. Why borrow the storage instead of owning
+//! an array `[T; N]`: the event ring holds 65,536 events (2.6 MB), too big to keep inside a
+//! struct that may live on the stack. The caller allocates it once at startup instead.
+//! When full, `push` drops the oldest item, so the gateway keeps working and keeps the
+//! newest data. No method can panic, even with zero capacity.
 
 #[derive(Debug)]
 pub struct Ring<'a, T> {
