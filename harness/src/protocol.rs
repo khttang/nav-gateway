@@ -59,13 +59,13 @@ struct Envelope {
 
 #[derive(Deserialize)]
 struct InitParameters {
-    gnss_period_ms: u64,
-    max_jitter_ms: u64,
-    compass_address: u64,
-    max_interp_gap_ms: u64,
-    max_wait_ms: u64,
-    max_pending: u64,
-    history_ms: u64,
+    gnss_period_ms: u32,
+    max_jitter_ms: u32,
+    compass_address: u8,
+    max_interp_gap_ms: u32,
+    max_wait_ms: u32,
+    max_pending: usize,
+    history_ms: u32,
     #[serde(default, deserialize_with = "present")]
     config: Option<ConfigParameters>,
     #[serde(default, deserialize_with = "present")]
@@ -74,15 +74,15 @@ struct InitParameters {
 
 #[derive(Deserialize)]
 struct UplinkParameters {
-    budget_bytes: u64,
-    rto_ms: u64,
+    budget_bytes: usize,
+    rto_ms: u32,
 }
 
 impl UplinkParameters {
     fn settings(&self) -> UplinkSettings {
         UplinkSettings {
-            budget_bytes: saturate(self.budget_bytes),
-            rto_ms: saturate(self.rto_ms),
+            budget_bytes: self.budget_bytes,
+            rto_ms: self.rto_ms,
         }
     }
 }
@@ -176,12 +176,12 @@ pub fn parse(line: &[u8]) -> Result<Command, String> {
             if data.len() > MAX_CAN_DATA {
                 return Err(format!("data must be at most {MAX_CAN_DATA} bytes"));
             }
-            let t_ms = in_range("t_ms", p.t_ms, 0, MAX_TIME_MS)?;
+            let t_ms = time("t_ms", p.t_ms)?;
             Ok(Command::CanRx { id, data, t_ms })
         }
         "tick" => {
             let p: TickParameters = read(parameters)?;
-            let now_ms = in_range("now_ms", p.now_ms, 0, MAX_TIME_MS)?;
+            let now_ms = time("now_ms", p.now_ms)?;
             Ok(Command::Tick { now_ms })
         }
         "set_config" => {
@@ -204,43 +204,21 @@ fn read<T: DeserializeOwned>(parameters: Map<String, Value>) -> Result<T, String
 
 fn settings(p: InitParameters) -> Settings {
     Settings {
-        gnss_period_ms: saturate(p.gnss_period_ms),
-        max_jitter_ms: saturate(p.max_jitter_ms),
-        compass_address: saturate(p.compass_address),
-        max_interp_gap_ms: saturate(p.max_interp_gap_ms),
-        max_wait_ms: saturate(p.max_wait_ms),
-        max_pending: saturate(p.max_pending),
-        history_ms: saturate(p.history_ms),
+        gnss_period_ms: p.gnss_period_ms,
+        max_jitter_ms: p.max_jitter_ms,
+        compass_address: p.compass_address,
+        max_interp_gap_ms: p.max_interp_gap_ms,
+        max_wait_ms: p.max_wait_ms,
+        max_pending: p.max_pending,
+        history_ms: p.history_ms,
     }
 }
 
-/// Converts to the type the gateway uses. A value too big for it becomes the type's largest
-/// value, which every setting refuses, so the gateway still reports it as out of range.
-fn saturate<T: TryFrom<u64> + Bounded>(value: u64) -> T {
-    T::try_from(value).unwrap_or(T::MAX)
-}
-
-trait Bounded {
-    const MAX: Self;
-}
-
-impl Bounded for u8 {
-    const MAX: Self = u8::MAX;
-}
-
-impl Bounded for u32 {
-    const MAX: Self = u32::MAX;
-}
-
-impl Bounded for usize {
-    const MAX: Self = usize::MAX;
-}
-
-/// Checks a value against its limits and converts it to the type the gateway uses.
-fn in_range<T: TryFrom<u64>>(name: &str, value: u64, min: u64, max: u64) -> Result<T, String> {
-    match T::try_from(value) {
-        Ok(converted) if (min..=max).contains(&value) => Ok(converted),
-        _ => Err(format!("{name} must be from {min} to {max}")),
+fn time(name: &str, value: u64) -> Result<u64, String> {
+    if value <= MAX_TIME_MS {
+        Ok(value)
+    } else {
+        Err(format!("{name} must be from 0 to {MAX_TIME_MS}"))
     }
 }
 

@@ -30,7 +30,7 @@ pub struct Settings {
 pub struct Storage<'a> {
     /// Should hold `history_ms + 1` samples.
     pub samples: &'a mut [Sample],
-    /// Should hold `max_pending + 1` fixes.
+    /// Must hold at least `max_pending + 1` fixes.
     pub fixes: &'a mut [Fix],
     /// Should hold at least 256 events (spec p. 13). Only used with an uplink.
     pub events: &'a mut [Unacked],
@@ -107,15 +107,17 @@ impl<'a> Gateway<'a> {
         check(settings)
     }
 
-    /// Refuses settings that `check_settings` refuses. The storage is then lost, so a front
-    /// end that wants to try again calls `check_settings` first.
+    /// Refuses settings that `check_settings` refuses, and storage with too little room for
+    /// fixes. The storage is then lost, so a front end that wants to try again calls
+    /// `check_settings` first.
     pub fn new(
         settings: Settings,
         config: Option<ConfigSettings>,
         uplink: Option<UplinkSettings>,
         storage: Storage<'a>,
     ) -> Result<Self, SettingsError> {
-        Self::check_settings(&settings, config.as_ref(), uplink.as_ref())?;
+        // Config and Uplink check their own settings.
+        check(&settings)?;
         let config = config.map(Config::new).transpose()?;
         let uplink = uplink
             .map(|settings| Uplink::new(settings, storage.events))
@@ -131,7 +133,7 @@ impl<'a> Gateway<'a> {
                 settings.max_wait_ms,
                 settings.max_pending,
                 storage.fixes,
-            ),
+            )?,
             config,
             uplink,
             ignored_frames: 0,
@@ -238,27 +240,27 @@ impl<'a> Gateway<'a> {
     }
 
     fn handle_frame(&mut self, frame: &Frame, out: &mut impl FnMut(Output)) {
-        match frame.msg_id {
-            fix::MSG_ID => match Fix::decode(frame.payload()) {
+        match (frame.msg_id, &mut self.config) {
+            (fix::MSG_ID, _) => match Fix::decode(frame.payload()) {
                 Some(fix) => self.accept_fix(fix, out),
                 None => self.bad_fixes += 1,
             },
-            // Without a configuration, replies are ignored like any other msg_id (spec p. 9).
-            config::ACK | config::NAK if self.config.is_some() => self.handle_reply(frame, out),
-            _ => self.ignored_frames += 1, // spec p. 4
+            (config::ACK, Some(config)) => {
+                let reply = config.ack(frame.payload());
+                self.handle_reply(reply, out);
+            }
+            (config::NAK, Some(config)) => {
+                let reply = config.nak(frame.payload());
+                self.handle_reply(reply, out);
+            }
+            // Unknown frames (spec p. 4), and replies without a configuration (spec p. 9).
+            _ => self.ignored_frames += 1,
         }
     }
 
-    /// Handles an ACK or NAK from the receiver (spec p. 9).
-    fn handle_reply(&mut self, frame: &Frame, out: &mut impl FnMut(Output)) {
-        let Some(config) = &mut self.config else {
-            return;
-        };
-        let reply = if frame.msg_id == config::ACK {
-            config.ack(frame.payload())
-        } else {
-            config.nak(frame.payload())
-        };
+    /// Handles the receiver's answer to a configuration frame (spec p. 9). `None` is an
+    /// answer that `Config` ignored.
+    fn handle_reply(&mut self, reply: Option<Reply>, out: &mut impl FnMut(Output)) {
         match reply {
             Some(Reply::Applied { key, value }) => {
                 self.emit(EventKind::ConfigApplied { key, value }, out);
@@ -351,8 +353,7 @@ fn check(s: &Settings) -> Result<(), SettingsError> {
     in_range("max_jitter_ms", s.max_jitter_ms, 0, max_jitter)?;
     in_range("compass_address", s.compass_address, 0, 253)?;
     in_range("max_wait_ms", s.max_wait_ms, 0, 60_000)?;
-    let max_pending = u64::try_from(s.max_pending).unwrap_or(u64::MAX);
-    in_range("max_pending", max_pending, 1, 1024)?;
+    in_range("max_pending", s.max_pending as u64, 1, 1024)?;
     let min_history = s.max_interp_gap_ms.into();
     in_range("history_ms", s.history_ms, min_history, 600_000)
 }
@@ -603,6 +604,46 @@ mod tests {
         with_gateway(|g| assert_eq!(g.set_config(1, 4, &mut |_| {}), Err(UnknownKey)));
     }
 
+    /// Deadlines past the end of the clock stop at its last value instead of overflowing.
+    #[test]
+    fn the_largest_clock_values_do_not_overflow() {
+        const END: u64 = u64::MAX;
+        with_gateway_and_config(true, |g| {
+            assert_eq!(tick(g, END - 300), [Short::Tx(1, 1)]);
+            let applied = EventKind::ConfigApplied { key: 1, value: 10 };
+            assert_eq!(
+                serial(g, &frame(config::ACK, &[1, 1])),
+                [Short::Event(1, applied), Short::Tx(2, 2)]
+            );
+            assert_eq!(tick(g, END - 300), []); // sends event 1 to shore
+
+            // Item 2 is sent again at END - 100, with its next deadline 400 ms later.
+            assert_eq!(tick(g, END - 100), [Short::Tx(2, 2)]);
+
+            // Both the item and the event are due at END.
+            let mut sent = None;
+            let outputs = collect(|mut out| sent = g.tick(END, &mut out).unwrap());
+            assert_eq!(outputs, [Short::Tx(2, 2)]);
+            let packet = sent.unwrap();
+            assert_eq!(packet.events().map(|e| e.id).collect::<Vec<_>>(), [1]);
+
+            // A first send at END also needs a deadline.
+            serial(g, &frame(config::ACK, &[2, 2]));
+            let outputs = collect(|mut out| g.set_config(1, 11, &mut out).unwrap());
+            assert_eq!(outputs, [Short::Tx(3, 1)]);
+        });
+    }
+
+    #[test]
+    fn the_largest_compass_times_do_not_overflow() {
+        with_gateway(|g| {
+            serial(g, &fix_frame(1, (1 << 63) - 1)); // the latest time a fix can have
+            assert_eq!(compass(g, 100, u64::MAX - 1), [Short::Nav(1, None)]);
+            assert_eq!(compass(g, 200, u64::MAX), []);
+            assert_eq!(g.compass_state().samples, 2);
+        });
+    }
+
     #[test]
     fn packet_includes_what_the_same_tick_produced() {
         with_gateway(|g| {
@@ -774,17 +815,30 @@ mod tests {
     }
 
     #[test]
-    fn new_refuses_bad_config_and_uplink_settings() {
+    fn new_refuses_fix_storage_that_is_too_small() {
+        let storage = Storage {
+            samples: &mut [],
+            fixes: &mut [Fix::default(); 8],
+            events: &mut [],
+        };
+        assert_eq!(
+            Gateway::new(EXAMPLE, None, None, storage).err(),
+            Some(SettingsError::FixStorageTooSmall { needed: 9 })
+        );
+    }
+
+    #[test]
+    fn new_refuses_bad_settings() {
         let mut samples = vec![Sample::default(); 1001];
         let mut fixes = [Fix::default(); 9];
         let mut events = [Unacked::EMPTY; 8];
-        let mut new = |config, uplink| {
+        let mut new = |settings, config, uplink| {
             let storage = Storage {
                 samples: &mut samples,
                 fixes: &mut fixes,
                 events: &mut events,
             };
-            Gateway::new(EXAMPLE, config, uplink, storage).map(|_| ())
+            Gateway::new(settings, config, uplink, storage).map(|_| ())
         };
         let config = ConfigSettings {
             items: &[(5, 1), (5, 2)],
@@ -795,13 +849,24 @@ mod tests {
             budget_bytes: 23,
             rto_ms: 400,
         };
-        assert_eq!(new(None, None), Ok(()));
-        assert_eq!(new(Some(config), None), Err(SettingsError::DuplicateKey(5)));
+        assert_eq!(new(EXAMPLE, None, None), Ok(()));
+        let bad = Settings {
+            max_wait_ms: 60_001,
+            ..EXAMPLE
+        };
+        let max_wait = SettingsError::OutOfRange {
+            name: "max_wait_ms",
+            min: 0,
+            max: 60_000,
+        };
+        assert_eq!(new(bad, None, None), Err(max_wait));
+        let duplicate = SettingsError::DuplicateKey(5);
+        assert_eq!(new(EXAMPLE, Some(config), None), Err(duplicate));
         let budget = SettingsError::OutOfRange {
             name: "budget_bytes",
             min: 24,
             max: 1500,
         };
-        assert_eq!(new(None, Some(uplink)), Err(budget));
+        assert_eq!(new(EXAMPLE, None, Some(uplink)), Err(budget));
     }
 }

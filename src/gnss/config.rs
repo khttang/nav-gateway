@@ -129,7 +129,7 @@ impl Config {
         }
         sent.retries += 1;
         sent.timeout_ms = (sent.timeout_ms * 2).min(self.max_backoff_ms);
-        sent.deadline_ms = now_ms + sent.timeout_ms;
+        sent.deadline_ms = now_ms.saturating_add(sent.timeout_ms);
         Some(cfg_frame(sent.txn, sent.key, sent.value))
     }
 
@@ -156,7 +156,7 @@ impl Config {
             value: item.value,
             txn: self.last_txn,
             retries: 0,
-            deadline_ms: now_ms + self.ack_timeout_ms,
+            deadline_ms: now_ms.saturating_add(self.ack_timeout_ms),
             timeout_ms: self.ack_timeout_ms,
         });
         Some(cfg_frame(self.last_txn, item.key, item.value))

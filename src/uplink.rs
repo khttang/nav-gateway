@@ -32,8 +32,7 @@ pub struct UplinkSettings {
 impl UplinkSettings {
     /// Checks the limits on spec p. 13-14.
     pub fn check(&self) -> Result<(), SettingsError> {
-        let budget_bytes = u64::try_from(self.budget_bytes).unwrap_or(u64::MAX);
-        in_range("budget_bytes", budget_bytes, 24, 1500)?;
+        in_range("budget_bytes", self.budget_bytes as u64, 24, 1500)?;
         in_range("rto_ms", self.rto_ms, 1, 600_000)
     }
 }
@@ -194,7 +193,7 @@ impl<'a> Uplink<'a> {
             }
             let due = unacked
                 .last_sent_ms
-                .is_none_or(|sent| now_ms >= sent + self.rto_ms);
+                .is_none_or(|sent| now_ms >= sent.saturating_add(self.rto_ms));
             if !due {
                 continue;
             }
