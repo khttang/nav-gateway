@@ -15,6 +15,8 @@ pub enum SettingsError {
     ItemCount,
     /// A key is in the configuration items twice (spec p. 10).
     DuplicateKey(u8),
+    /// The storage lent for fixes must hold at least this many.
+    FixStorageTooSmall { needed: usize },
 }
 
 impl fmt::Display for SettingsError {
@@ -27,6 +29,9 @@ impl fmt::Display for SettingsError {
                 crate::gnss::config::MAX_ITEMS
             ),
             Self::DuplicateKey(key) => write!(f, "key {key} is in items twice"),
+            Self::FixStorageTooSmall { needed } => {
+                write!(f, "fix storage must hold at least {needed} fixes")
+            }
         }
     }
 }

@@ -16,14 +16,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
+          targets: thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Bare-metal build
+        # The core must build without an operating system.
+        run: cargo build -p nav-gateway --target thumbv7em-none-eabihf
       - name: Test
-        run: cargo test --workspace
+        # Release is what runs on the vessel. The coverage step runs the same tests in debug.
+        run: cargo test --workspace --release
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Coverage
-        # The README's coverage badge says 99.7%; fail if lines covered drop below 99%.
+        # The README's coverage badge says at least 99% of lines, so fail below that.
         run: cargo llvm-cov --workspace --fail-under-lines 99

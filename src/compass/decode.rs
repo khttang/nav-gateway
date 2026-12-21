@@ -78,6 +78,7 @@ mod tests {
         assert!(!is_compass(0x0DFF_102A, 42)); // another data page
     }
 
+    /// The first compass frame of the base example (spec p. 8).
     #[test]
     fn spec_example() {
         let data = [0x3c, 0x8c, 0x90, 0x01, 0xfd, 0xff, 0xff, 0xff];

@@ -1,8 +1,9 @@
 //! Checks that the program's memory does not grow over a long run (spec p. 3: memory must
 //! not grow without bound, whatever the input).
 //!
-//! One run of the real program gets a vessel's normal traffic: compass samples, fixes, ticks,
-//! a receiver restart every 50 fixes, and a configuration that the receiver never answers.
+//! One run of the real program gets compass samples, fixes, ticks, a receiver restart every
+//! 3 fixes, and a configuration that the receiver never answers. Shore never answers either,
+//! and there are more restarts than on a real vessel, so that the 65,536 event slots fill up.
 //! Its resident memory is read with `ps` after a warm-up and again at the end, while the
 //! program is still running. Run with `--nocapture` to see the two figures.
 
@@ -12,6 +13,7 @@
 mod common;
 
 use common::INIT;
+use nav_gateway::gnss::crc::crc16;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -26,22 +28,6 @@ const MAX_GROWTH_KB: u64 = 1024;
 
 /// All storage is reserved at startup (about 12 MB), so this is a generous upper bound.
 const MAX_TOTAL_KB: u64 = 64 * 1024;
-
-/// CRC-16/CCITT-FALSE (spec p. 4).
-fn crc16(bytes: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &byte in bytes {
-        crc ^= u16::from(byte) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
 
 /// A FIX frame (spec p. 4) at a fixed position.
 fn fix_frame(seq: u16, time_ms: u64) -> Vec<u8> {
@@ -71,8 +57,8 @@ fn commands(from: u64, to: u64) -> Vec<u8> {
             hex::encode(data)
         );
         if i % 2 == 0 {
-            // seq goes back to 0 every 50 fixes: a receiver restart, with its events.
-            let seq = ((i / 2) % 50) as u16;
+            // seq goes back to 0 every 3 fixes: a receiver restart, with its two events.
+            let seq = ((i / 2) % 3) as u16;
             text += &format!(
                 "{{\"command\":\"serial_rx\",\"parameters\":{{\"bytes\":\"{}\"}}}}\n",
                 hex::encode(fix_frame(seq, t_ms + 5))

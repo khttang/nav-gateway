@@ -4,6 +4,7 @@
 //! they have waited too long. They always leave in order.
 
 use crate::compass::history::{History, Sample};
+use crate::error::SettingsError;
 use crate::gnss::fix::Fix;
 use crate::ring::Ring;
 
@@ -28,26 +29,24 @@ pub struct Fusion<'a> {
 }
 
 impl<'a> Fusion<'a> {
-    /// `storage` should hold `max_pending + 1` fixes.
+    /// Refuses storage that holds fewer than `max_pending + 1` fixes. With less, a full
+    /// queue would drop its oldest fix with no nav output.
     pub fn new(
         max_interp_gap_ms: u32,
         max_wait_ms: u32,
         max_pending: usize,
         storage: &'a mut [Fix],
-    ) -> Self {
-        // With less, a full queue would drop its oldest fix with no nav output.
-        debug_assert!(
-            storage.len() > max_pending,
-            "storage holds {} fixes, needs max_pending + 1 = {}",
-            storage.len(),
-            max_pending + 1
-        );
-        Self {
+    ) -> Result<Self, SettingsError> {
+        let needed = max_pending.saturating_add(1);
+        if storage.len() < needed {
+            return Err(SettingsError::FixStorageTooSmall { needed });
+        }
+        Ok(Self {
             pending: Ring::new(storage),
             max_interp_gap_ms: max_interp_gap_ms.into(),
             max_wait_ms: max_wait_ms.into(),
             max_pending,
-        }
+        })
     }
 
     /// Adds a fix to the end of the queue.
@@ -160,14 +159,14 @@ mod tests {
 
     #[test]
     fn interpolation_examples_from_the_spec() {
-        // The worked example in the fusion rules.
+        // The worked example in the fusion rules (spec p. 6).
         assert_eq!(interpolate(sample(1000, 35900), sample(1100, 100), 1050), 0);
-        // Base example, fix 1.
+        // Base example, fix 1 (spec p. 8).
         assert_eq!(
             interpolate(sample(1000, 35900), sample(1050, 100), 1005),
             35920
         );
-        // Uplink example: 9.17 rounds to 9, and 9.5 rounds to 10.
+        // Uplink example (spec p. 14-15): 9.17 rounds to 9, and 9.5 rounds to 10.
         assert_eq!(
             interpolate(sample(1050, 1010), sample(1110, 1020), 1105),
             1019
@@ -202,7 +201,7 @@ mod tests {
     fn exact_match_needs_no_neighbours() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let mut h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(120, 250, 4, &mut fixes);
+        let mut f = Fusion::new(120, 250, 4, &mut fixes).unwrap();
         h.push(sample(1000, 500));
         f.push(fix(1, 1000));
         assert_eq!(resolve_all(&mut f, &h, None), [(1, Some(500))]);
@@ -213,7 +212,7 @@ mod tests {
         for (gap, expected) in [(120, Some(100)), (121, None)] {
             let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
             let mut h = History::new(1000, &mut samples);
-            let mut f = Fusion::new(120, 250, 4, &mut fixes);
+            let mut f = Fusion::new(120, 250, 4, &mut fixes).unwrap();
             h.push(sample(1000, 100));
             h.push(sample(1000 + gap, 100));
             f.push(fix(1, 1050));
@@ -225,7 +224,7 @@ mod tests {
     fn fix_older_than_every_sample_gets_null() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let mut h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(120, 250, 4, &mut fixes);
+        let mut f = Fusion::new(120, 250, 4, &mut fixes).unwrap();
         h.push(sample(1000, 100));
         f.push(fix(1, 990));
         assert_eq!(resolve_all(&mut f, &h, None), [(1, None)]);
@@ -235,7 +234,7 @@ mod tests {
     fn only_a_tick_at_the_deadline_ends_the_wait() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(120, 250, 4, &mut fixes);
+        let mut f = Fusion::new(120, 250, 4, &mut fixes).unwrap();
         f.push(fix(1, 1000));
         f.push(fix(2, 1100));
         assert_eq!(resolve_all(&mut f, &h, None), []);
@@ -248,7 +247,7 @@ mod tests {
     fn quiet_compass_gives_null_not_the_last_heading() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let mut h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(120, 250, 4, &mut fixes);
+        let mut f = Fusion::new(120, 250, 4, &mut fixes).unwrap();
         h.push(sample(990, 500));
         f.push(fix(1, 1000));
         assert_eq!(resolve_all(&mut f, &h, Some(1249)), []);
@@ -259,7 +258,7 @@ mod tests {
     fn zero_wait_still_waits_for_the_fix_time() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(120, 0, 4, &mut fixes);
+        let mut f = Fusion::new(120, 0, 4, &mut fixes).unwrap();
         f.push(fix(1, 1000));
         assert_eq!(resolve_all(&mut f, &h, Some(999)), []);
         assert_eq!(resolve_all(&mut f, &h, Some(1000)), [(1, None)]);
@@ -269,7 +268,7 @@ mod tests {
     fn one_sample_can_release_several_fixes_in_order() {
         let (mut samples, mut fixes) = ([Sample::default(); 8], [Fix::default(); 8]);
         let mut h = History::new(1000, &mut samples);
-        let mut f = Fusion::new(300, 250, 4, &mut fixes);
+        let mut f = Fusion::new(300, 250, 4, &mut fixes).unwrap();
         h.push(sample(1000, 0));
         f.push(fix(1, 1050));
         f.push(fix(2, 1150));
@@ -285,7 +284,7 @@ mod tests {
     #[test]
     fn overflow_gives_up_on_the_oldest() {
         let mut fixes = [Fix::default(); 3];
-        let mut f = Fusion::new(120, 250, 2, &mut fixes);
+        let mut f = Fusion::new(120, 250, 2, &mut fixes).unwrap();
         f.push(fix(1, 1000));
         f.push(fix(2, 1100));
         assert_eq!(f.pop_overflow(), None);
@@ -297,16 +296,12 @@ mod tests {
     }
 
     #[test]
-    fn storage_of_max_pending_plus_one_is_accepted() {
+    fn storage_must_hold_max_pending_plus_one() {
         let mut fixes = [Fix::default(); 3];
-        Fusion::new(120, 250, 2, &mut fixes);
-    }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "needs max_pending + 1 = 3")]
-    fn storage_of_max_pending_is_too_small() {
-        let mut fixes = [Fix::default(); 2];
-        Fusion::new(120, 250, 2, &mut fixes);
+        assert!(Fusion::new(120, 250, 2, &mut fixes).is_ok());
+        assert_eq!(
+            Fusion::new(120, 250, 2, &mut fixes[..2]).err(),
+            Some(SettingsError::FixStorageTooSmall { needed: 3 })
+        );
     }
 }

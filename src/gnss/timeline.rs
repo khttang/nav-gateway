@@ -122,6 +122,7 @@ mod tests {
         (a.fix.time_ms, a.corrected, a.restarted)
     }
 
+    /// Fixes 1, 2 and 4 of the base example (spec p. 8), then a restart of our own.
     #[test]
     fn spec_example() {
         let mut t = timeline();

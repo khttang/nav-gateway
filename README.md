@@ -5,13 +5,15 @@
 ![Rust](https://img.shields.io/badge/Rust-1.88%2B-brightgreen?style=flat-square)
 ![no_std](https://img.shields.io/badge/core-no__std%2C%20no%20heap-orange?style=flat-square)
 ![unsafe](https://img.shields.io/badge/unsafe-forbidden-success?style=flat-square)
-![Tests](https://img.shields.io/badge/Tests-113%20passing-brightgreen?style=flat-square)
-![Coverage](https://img.shields.io/badge/Coverage-99.7%25%20lines-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-100%2B%20passing-brightgreen?style=flat-square)
+![Coverage](https://img.shields.io/badge/Coverage-%E2%89%A599%25%20lines-brightgreen?style=flat-square)
 
 Decodes a vessel's serial GNSS receiver and CAN compass, and combines them into a
 navigation solution. Includes both follow-ons: receiver configuration and the uplink.
 
 Design doc: https://docs.google.com/document/d/1SxNLmV5Do4fl-_795FvnaxeufiNqvhfNosWdhpzXe5c/edit?usp=sharing
+It also covers the known limitations, such as a receiver restart that the spec's sequence
+rule cannot detect.
 
 ## Run
 
@@ -57,6 +59,8 @@ The examples are plain text in `harness/tests/examples/`, so a new one is easy t
 | `src/compass/` | CAN decoding and recent samples |
 | `src/fusion.rs` | gives each fix its heading |
 | `src/uplink.rs` | chooses what to send to shore |
+| `src/ring.rs` | the fixed-size queue behind the samples, fixes, and events |
+| `src/error.rs` | why settings were refused |
 | `harness/` | the program: JSON, stdin, and stdout |
 
 Comments such as `(spec p. 5)` point to the page numbers printed in the project spec.
