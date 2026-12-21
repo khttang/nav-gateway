@@ -57,6 +57,11 @@ fn restart_missed_example() {
 }
 
 #[test]
+fn queue_overflow_example() {
+    check_script(include_str!("examples/queue_overflow.txt"));
+}
+
+#[test]
 fn uplink_limits() {
     for (uplink, accepted) in [
         (r#"{"budget_bytes":23,"rto_ms":400}"#, false),
