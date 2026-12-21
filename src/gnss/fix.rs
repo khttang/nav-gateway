@@ -59,7 +59,7 @@ impl Fix {
 mod tests {
     use super::*;
 
-    /// Fix 1 from the spec's base example.
+    /// Fix 1 from the spec's base example (spec p. 8).
     const FIX_1: [u8; 22] = [
         0x01, 0x00, // seq
         0xed, 0x03, 0, 0, 0, 0, 0, 0, // time_ms

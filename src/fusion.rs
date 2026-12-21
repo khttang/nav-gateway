@@ -159,14 +159,14 @@ mod tests {
 
     #[test]
     fn interpolation_examples_from_the_spec() {
-        // The worked example in the fusion rules.
+        // The worked example in the fusion rules (spec p. 6).
         assert_eq!(interpolate(sample(1000, 35900), sample(1100, 100), 1050), 0);
-        // Base example, fix 1.
+        // Base example, fix 1 (spec p. 8).
         assert_eq!(
             interpolate(sample(1000, 35900), sample(1050, 100), 1005),
             35920
         );
-        // Uplink example: 9.17 rounds to 9, and 9.5 rounds to 10.
+        // Uplink example (spec p. 14-15): 9.17 rounds to 9, and 9.5 rounds to 10.
         assert_eq!(
             interpolate(sample(1050, 1010), sample(1110, 1020), 1105),
             1019

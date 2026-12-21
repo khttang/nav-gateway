@@ -157,7 +157,7 @@ mod tests {
     use super::*;
     use std::{format, vec::Vec};
 
-    // Frames from the spec's base example (29 bytes each).
+    // Frames from the spec's base example (spec p. 8), 29 bytes each.
     const FIX_1: &str = "a55a0116000100ed030000000000008779f411cf2dbac50002040ea444";
     const FIX_3_CORRUPTED: &str = "a55a0116000300b5040000000100008779f411cf2dbac50002040e8cce";
     const FIX_4: &str = "a55a011600040019050000000000008779f411cf2dbac50002040e92d6";
@@ -196,6 +196,7 @@ mod tests {
         frames
     }
 
+    /// The first two reads of the base example (spec p. 8).
     #[test]
     fn spec_example_noise_then_a_frame_split_across_reads() {
         let mut framer = Framer::default();
@@ -208,6 +209,7 @@ mod tests {
         assert_eq!(framer.stats().skipped_bytes, 2);
     }
 
+    /// Fixes 3 and 4 of the base example (spec p. 8).
     #[test]
     fn spec_example_corrupted_frame_is_skipped_and_the_next_is_found() {
         let mut framer = Framer::default();

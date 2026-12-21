@@ -366,7 +366,8 @@ mod tests {
 
     const COMPASS_ID: u32 = 0x0CFF_102A;
 
-    /// Runs a test with a gateway that has the spec's example settings, but `max_pending` 2.
+    /// Runs a test with a gateway that has the spec's example settings (spec p. 8), but
+    /// `max_pending` 2.
     fn with_gateway(test: impl FnOnce(&mut Gateway)) {
         with_gateway_and_config(false, test);
     }
@@ -661,6 +662,7 @@ mod tests {
         });
     }
 
+    /// The `init` settings of the spec's examples (spec p. 8).
     const EXAMPLE: Settings = Settings {
         gnss_period_ms: 100,
         max_jitter_ms: 10,

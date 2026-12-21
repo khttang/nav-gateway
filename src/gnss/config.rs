@@ -271,6 +271,7 @@ mod tests {
 
     use Status::*;
 
+    /// The first CFG frame of the configuration example (spec p. 11).
     #[test]
     fn frame_matches_the_spec_example_and_our_own_framer() {
         let frame = cfg_frame(1, 1, 10);

@@ -44,7 +44,7 @@ fn frame(msg_id: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// About `steps` x 50 ms of a vessel's life, with every fault in the spec's fault model.
+/// About `steps` x 50 ms of a vessel's life, with every fault in the spec's fault model (spec p. 3).
 fn random_inputs(seed: u64, steps: u64) -> Vec<Input> {
     let mut random = Random(seed);
     let mut inputs = Vec::new();
