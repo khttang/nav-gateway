@@ -1,0 +1,15 @@
+# Not from the spec: our own example of the max_pending rule (spec p. 6). "->" marks the
+# expected response. The fixes are fixes 1 and 2 of the base example (spec p. 8).
+
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":1,"history_ms":1000}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":null,"last_time_ms":null,"frames":0,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[]}}
+
+# two fixes and no compass sample: fix 2 makes two fixes wait, one more than max_pending,
+# so fix 1 gives up on a heading at once. There is no tick, so it is not the timeout.
+# Fix 2's time is corrected, as in the base example
+{"command":"serial_rx","parameters":{"bytes":"a55a0116000100ed030000000000008779f411cf2dbac50002040ea444a55a01160002000f270000000000008779f411cf2dbac50002040e3fb0"}}
+-> {"status":"ok","payload":{"fixes":[{"seq":1,"time_ms":1005,"corrected":false},{"seq":2,"time_ms":1105,"corrected":true}],"nav":[{"seq":1,"time_ms":1005,"lat":301234567,"lon":-977654321,"sog_cmps":512,"fix_type":4,"sats":14,"heading_cdeg":null}],"events":[]}}
+
+# only fix 2 still waits
+{"command":"get_state","parameters":{}}
+-> {"status":"ok","payload":{"gnss":{"last_seq":2,"last_time_ms":1105,"frames":2,"crc_errors":0,"length_errors":0,"skipped_bytes":0,"ignored_frames":0,"bad_fixes":0,"lost_fixes":0,"restarts":0},"compass":{"last_t_ms":null,"last_heading_cdeg":null,"samples":0,"unusable":0,"bad_frames":0},"pending":[2]}}
