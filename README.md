@@ -17,18 +17,45 @@ rule cannot detect.
 
 ## Run
 
-Needs Rust 1.88 or newer.
+You need Rust 1.88 or newer ([install](https://rustup.rs)). Run everything from the top
+folder of this repository.
+
+The program has no menu or prompt. It reads one JSON command per line from stdin and writes
+one JSON response per line to stdout.
+
+**1. Try an example.** This sends the commands of the spec's first example, and prints one
+response for each:
+
+```sh
+grep '^{' harness/tests/examples/base.txt | cargo run --release -q
+```
+
+The `grep` keeps only the commands: the file also holds comments and the expected responses,
+which start with `->`. The other files in that folder run the same way.
+
+**2. Type commands yourself.** Start the program:
 
 ```sh
 cargo run --release
 ```
 
-The program reads one JSON command per line from stdin and writes one JSON response per
-line to stdout. To run the commands of the spec's first example:
+After it builds, it prints nothing and waits for input. Paste these lines, one at a time,
+and press Enter after each. `init` must come first.
 
-```sh
-grep '^{' harness/tests/examples/base.txt | cargo run --release -q
+```json
+{"command":"init","parameters":{"gnss_period_ms":100,"max_jitter_ms":10,"compass_address":42,"max_interp_gap_ms":120,"max_wait_ms":250,"max_pending":8,"history_ms":1000}}
+{"command":"can_rx","parameters":{"id":"0CFF102A","data":"3c8c9001fdffffff","t_ms":1000}}
+{"command":"get_state","parameters":{}}
 ```
+
+The second one is a compass message, and its response shows the decoded heading, 359.00
+degrees:
+
+```json
+{"status":"ok","payload":{"sample":{"t_ms":1000,"heading_cdeg":35900,"rate_cdps":400,"calibrated":true,"interference":false},"nav":[],"events":[]}}
+```
+
+Press Ctrl-D to quit.
 
 ## Test
 
